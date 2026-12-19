@@ -84,7 +84,7 @@ export default defineConfig(({ command }) => {
           ]
         },
         devOptions: {
-          enabled: true,
+          enabled: false,
           type: 'module'
         }
       }),
@@ -129,7 +129,8 @@ export default defineConfig(({ command }) => {
       }
     },
     server: {
-      hmr: process.env.DISABLE_HMR !== 'true',
+      hmr: false,
+      ws: false,
       watch: process.env.DISABLE_HMR === 'true' ? null : {}
     }
   };

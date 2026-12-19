@@ -11,9 +11,11 @@ import {
   setDoc,
   Timestamp,
   updateDoc,
+  where,
   writeBatch
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
+import { PLAN_MAP } from './plans';
 import type {
   AppNotification,
   Business,
@@ -33,6 +35,8 @@ import type {
   Supplier,
   SupplierPayment,
   SupplierPurchase,
+  UpgradeRequest,
+  UpgradeRequestStatus,
   WorkspaceData
 } from './types';
 
@@ -127,10 +131,14 @@ export async function getBusiness(uid: string): Promise<Business | null> {
       phone: d.phone || '',
       address: d.address || '',
       plan: (d.plan || 'free') as PlanType,
+      planExpiresAt: d.planExpiresAt || '',
       bankName: d.bankName || '',
       accountNumber: d.accountNumber || '',
       accountName: d.accountName || '',
       privacyPinHash: d.privacyPinHash || '',
+      receiptFooter: d.receiptFooter || '',
+      openingCashFloat: typeof d.openingCashFloat === 'number' ? d.openingCashFloat : 0,
+      openingCashFloatDate: d.openingCashFloatDate || '',
       createdAt: tsToIso(d.createdAt),
       updatedAt: tsToIso(d.updatedAt)
     };
@@ -147,7 +155,6 @@ export async function createBusiness(input: {
   businessType: BusinessType;
   phone?: string;
   address?: string;
-  plan?: PlanType;
 }): Promise<Business> {
   const path = `businesses/${input.uid}`;
   try {
@@ -159,7 +166,8 @@ export async function createBusiness(input: {
       businessType: input.businessType,
       phone: clamp(input.phone, 32),
       address: clamp(input.address, 240),
-      plan: (input.plan || 'free') as PlanType,
+      plan: 'free' as PlanType,
+      planExpiresAt: '',
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     };
@@ -175,6 +183,7 @@ export async function createBusiness(input: {
       phone: payload.phone,
       address: payload.address,
       plan: payload.plan,
+      planExpiresAt: '',
       createdAt: now,
       updatedAt: now
     };
@@ -196,7 +205,18 @@ export async function updateBusiness(
   updates: Partial<
     Pick<
       Business,
-      'ownerName' | 'name' | 'businessType' | 'phone' | 'address' | 'plan' | 'bankName' | 'accountNumber' | 'accountName' | 'privacyPinHash'
+      | 'ownerName'
+      | 'name'
+      | 'businessType'
+      | 'phone'
+      | 'address'
+      | 'bankName'
+      | 'accountNumber'
+      | 'accountName'
+      | 'privacyPinHash'
+      | 'receiptFooter'
+      | 'openingCashFloat'
+      | 'openingCashFloatDate'
     >
   >
 ): Promise<void> {
@@ -208,12 +228,219 @@ export async function updateBusiness(
     if (updates.businessType !== undefined) payload.businessType = updates.businessType;
     if (updates.phone !== undefined) payload.phone = clamp(updates.phone, 32);
     if (updates.address !== undefined) payload.address = clamp(updates.address, 240);
-    if (updates.plan !== undefined) payload.plan = updates.plan;
     if (updates.bankName !== undefined) payload.bankName = clamp(updates.bankName, 80);
     if (updates.accountNumber !== undefined) payload.accountNumber = clamp(updates.accountNumber, 24);
     if (updates.accountName !== undefined) payload.accountName = clamp(updates.accountName, 120);
     if (updates.privacyPinHash !== undefined) payload.privacyPinHash = clamp(updates.privacyPinHash, 128);
+    if (updates.receiptFooter !== undefined) payload.receiptFooter = clamp(updates.receiptFooter, 240);
+    if (updates.openingCashFloat !== undefined) payload.openingCashFloat = safeNonNegative(updates.openingCashFloat);
+    if (updates.openingCashFloatDate !== undefined) {
+      const d = updates.openingCashFloatDate;
+      payload.openingCashFloatDate = /^\d{4}-\d{2}-\d{2}$/.test(d) ? d : '';
+    }
     await updateDoc(doc(db, 'businesses', uid), payload);
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// --- OPay Subscription Upgrade Requests & Admin Plan Management ---
+export async function submitUpgradeRequest(
+  business: Business,
+  input: {
+    requestedPlan: Exclude<PlanType, 'free'>;
+    senderName: string;
+    transferNote?: string;
+  }
+): Promise<UpgradeRequest> {
+  const requestId = makeId('upg');
+  const path = `upgrade_requests/${requestId}`;
+  const cleanSender = clamp(input.senderName || business.ownerName, 120);
+  if (!cleanSender) throw new Error('Enter the OPay / bank sender name.');
+  const amountNaira = PLAN_MAP[input.requestedPlan].price;
+  const cleanNote = clamp(input.transferNote || '', 240);
+
+  try {
+    await setDoc(doc(db, 'upgrade_requests', requestId), {
+      ownerId: business.id,
+      businessId: business.id,
+      ownerEmail: clamp(business.ownerEmail, 200),
+      ownerName: clamp(business.ownerName || 'Shop Owner', 120),
+      shopName: clamp(business.name || 'Shop', 120),
+      requestedPlan: input.requestedPlan,
+      amountNaira,
+      senderName: cleanSender,
+      transferNote: cleanNote,
+      status: 'pending' as UpgradeRequestStatus,
+      createdAt: serverTimestamp(),
+      updatedAt: serverTimestamp()
+    });
+    const nowIso = new Date().toISOString();
+    return {
+      id: requestId,
+      ownerId: business.id,
+      businessId: business.id,
+      ownerEmail: business.ownerEmail,
+      ownerName: business.ownerName,
+      shopName: business.name,
+      requestedPlan: input.requestedPlan,
+      amountNaira,
+      senderName: cleanSender,
+      transferNote: cleanNote,
+      status: 'pending',
+      createdAt: nowIso,
+      updatedAt: nowIso
+    };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.CREATE, path);
+  }
+}
+
+export async function loadMyUpgradeRequests(uid: string): Promise<UpgradeRequest[]> {
+  const path = 'upgrade_requests';
+  try {
+    const q = query(collection(db, 'upgrade_requests'), where('ownerId', '==', uid), limit(50));
+    const snap = await getDocs(q);
+    return snap.docs
+      .map((docSnap) => {
+        const d = docSnap.data();
+        return {
+          id: docSnap.id,
+          ownerId: d.ownerId,
+          businessId: d.businessId,
+          ownerEmail: d.ownerEmail,
+          ownerName: d.ownerName,
+          shopName: d.shopName,
+          requestedPlan: d.requestedPlan as Exclude<PlanType, 'free'>,
+          amountNaira: Number(d.amountNaira || 0),
+          senderName: d.senderName || '',
+          transferNote: d.transferNote || '',
+          status: (d.status || 'pending') as UpgradeRequestStatus,
+          adminNote: d.adminNote || '',
+          reviewedAt: d.reviewedAt || '',
+          createdAt: tsToIso(d.createdAt),
+          updatedAt: tsToIso(d.updatedAt)
+        };
+      })
+      .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function adminLoadAllUpgradeRequests(): Promise<UpgradeRequest[]> {
+  const path = 'upgrade_requests';
+  try {
+    const q = query(collection(db, 'upgrade_requests'), orderBy('createdAt', 'desc'), limit(200));
+    const snap = await getDocs(q);
+    return snap.docs.map((docSnap) => {
+      const d = docSnap.data();
+      return {
+        id: docSnap.id,
+        ownerId: d.ownerId,
+        businessId: d.businessId,
+        ownerEmail: d.ownerEmail,
+        ownerName: d.ownerName,
+        shopName: d.shopName,
+        requestedPlan: d.requestedPlan as Exclude<PlanType, 'free'>,
+        amountNaira: Number(d.amountNaira || 0),
+        senderName: d.senderName || '',
+        transferNote: d.transferNote || '',
+        status: (d.status || 'pending') as UpgradeRequestStatus,
+        adminNote: d.adminNote || '',
+        reviewedAt: d.reviewedAt || '',
+        createdAt: tsToIso(d.createdAt),
+        updatedAt: tsToIso(d.updatedAt)
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function adminLoadAllBusinesses(): Promise<Business[]> {
+  const path = 'businesses';
+  try {
+    const q = query(collection(db, 'businesses'), orderBy('createdAt', 'desc'), limit(250));
+    const snap = await getDocs(q);
+    return snap.docs.map((docSnap) => {
+      const d = docSnap.data();
+      return {
+        id: docSnap.id,
+        ownerId: d.ownerId,
+        ownerName: d.ownerName || 'Shop Owner',
+        ownerEmail: d.ownerEmail || '',
+        name: d.name || 'Shop',
+        businessType: d.businessType as BusinessType,
+        phone: d.phone || '',
+        address: d.address || '',
+        plan: (d.plan || 'free') as PlanType,
+        planExpiresAt: d.planExpiresAt || '',
+        bankName: d.bankName || '',
+        accountNumber: d.accountNumber || '',
+        accountName: d.accountName || '',
+        privacyPinHash: d.privacyPinHash || '',
+        receiptFooter: d.receiptFooter || '',
+        openingCashFloat: typeof d.openingCashFloat === 'number' ? d.openingCashFloat : 0,
+        openingCashFloatDate: d.openingCashFloatDate || '',
+        createdAt: tsToIso(d.createdAt),
+        updatedAt: tsToIso(d.updatedAt)
+      };
+    });
+  } catch (error) {
+    handleFirestoreError(error, OperationType.LIST, path);
+  }
+}
+
+export async function adminSetBusinessPlan(input: {
+  businessId: string;
+  plan: PlanType;
+  durationDays?: number;
+  currentExpiresAt?: string;
+  requestId?: string;
+  adminNote?: string;
+}): Promise<{ plan: PlanType; planExpiresAt: string }> {
+  const path = `businesses/${input.businessId}`;
+  const days = Math.max(1, Math.round(input.durationDays ?? 30));
+
+  let planExpiresAt = '';
+  if (input.plan !== 'free') {
+    const existingMs = input.currentExpiresAt ? new Date(input.currentExpiresAt).getTime() : 0;
+    const baseMs = Number.isFinite(existingMs) && existingMs > Date.now() ? existingMs : Date.now();
+    planExpiresAt = new Date(baseMs + days * 86400000).toISOString();
+  }
+
+  try {
+    const batch = writeBatch(db);
+    batch.update(doc(db, 'businesses', input.businessId), {
+      plan: input.plan,
+      planExpiresAt,
+      updatedAt: serverTimestamp()
+    });
+    if (input.requestId) {
+      batch.update(doc(db, 'upgrade_requests', input.requestId), {
+        status: 'approved',
+        adminNote: clamp(input.adminNote || `Activated ${PLAN_MAP[input.plan].name} for ${days} days`, 240),
+        reviewedAt: new Date().toISOString(),
+        updatedAt: serverTimestamp()
+      });
+    }
+    await batch.commit();
+    return { plan: input.plan, planExpiresAt };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+export async function adminRejectUpgradeRequest(requestId: string, adminNote?: string): Promise<void> {
+  const path = `upgrade_requests/${requestId}`;
+  try {
+    await updateDoc(doc(db, 'upgrade_requests', requestId), {
+      status: 'rejected',
+      adminNote: clamp(adminNote || 'Transfer could not be verified. Please resend proof on WhatsApp.', 240),
+      reviewedAt: new Date().toISOString(),
+      updatedAt: serverTimestamp()
+    });
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -294,7 +521,7 @@ export async function voidSale(
       ownerId: businessId,
       businessId,
       type: 'adjustment',
-      message: `Voided receipt ${input.sale.receiptNumber} (${cleanReason}) — stock restored.`,
+      message: clamp(`Voided receipt ${input.sale.receiptNumber} (${cleanReason}) — stock restored.`, 240),
       isRead: false,
       createdAt: serverTimestamp()
     });
@@ -932,6 +1159,7 @@ export async function saveCustomer(
     phone?: string;
     address?: string;
     notes?: string;
+    creditLimit?: number;
     openingBalance?: number;
   }
 ): Promise<string> {
@@ -944,6 +1172,7 @@ export async function saveCustomer(
         name: clamp(input.name, 120),
         phone: clamp(input.phone, 32),
         address: clamp(input.address, 240),
+        creditLimit: safeNonNegative(input.creditLimit ?? 0),
         notes: clamp(input.notes, 240),
         updatedAt: serverTimestamp()
       });
@@ -958,6 +1187,7 @@ export async function saveCustomer(
         totalCredit: opening,
         totalPaid: 0,
         balanceOwed: opening,
+        creditLimit: safeNonNegative(input.creditLimit ?? 0),
         notes: clamp(input.notes, 240),
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
@@ -1233,4 +1463,433 @@ export async function markAllNotificationsRead(
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
+}
+
+// --- Bulk / Percentage Price Update ---
+export async function batchUpdateProductPrices(
+  businessId: string,
+  updates: Array<{
+    productId: string;
+    sellingPrice: number;
+    purchaseCost?: number;
+    packPrice?: number;
+  }>
+): Promise<number> {
+  if (!updates.length) return 0;
+  const path = `businesses/${businessId}/products`;
+  try {
+    const CHUNK = 400;
+    for (let i = 0; i < updates.length; i += CHUNK) {
+      const slice = updates.slice(i, i + CHUNK);
+      const batch = writeBatch(db);
+      for (const u of slice) {
+        const payload: Record<string, unknown> = {
+          sellingPrice: safeNonNegative(u.sellingPrice),
+          updatedAt: serverTimestamp()
+        };
+        if (u.purchaseCost !== undefined) payload.purchaseCost = safeNonNegative(u.purchaseCost);
+        if (u.packPrice !== undefined) payload.packPrice = safeNonNegative(u.packPrice);
+        batch.update(doc(db, 'businesses', businessId, 'products', u.productId), payload);
+      }
+      await batch.commit();
+    }
+    return updates.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
+}
+
+// --- Batch Phone Stock-Count Adjustments ---
+export async function applyStockCountAdjustments(
+  businessId: string,
+  adjustments: Array<{ product: Product; countedQty: number; note?: string }>
+): Promise<number> {
+  const changed = adjustments.filter(
+    (a) => Number.isFinite(a.countedQty) && a.countedQty >= 0 && Math.round(a.countedQty) !== a.product.quantity
+  );
+  if (!changed.length) return 0;
+  const path = `businesses/${businessId}/products`;
+  try {
+    const CHUNK = 200; // 2 writes per product
+    for (let i = 0; i < changed.length; i += CHUNK) {
+      const slice = changed.slice(i, i + CHUNK);
+      const batch = writeBatch(db);
+      for (const entry of slice) {
+        const newQty = safeNonNegative(Math.round(entry.countedQty));
+        const previousQty = entry.product.quantity;
+        const delta = newQty - previousQty;
+        batch.update(doc(db, 'businesses', businessId, 'products', entry.product.id), {
+          quantity: newQty,
+          updatedAt: serverTimestamp()
+        });
+        batch.set(doc(db, 'businesses', businessId, 'stock_movements', makeId('mov')), {
+          ownerId: businessId,
+          businessId,
+          productId: entry.product.id,
+          productName: clamp(entry.product.name, 140),
+          type: 'adjustment',
+          quantityChange: delta,
+          previousQty,
+          newQty,
+          unitCost: safeNonNegative(entry.product.purchaseCost),
+          note: clamp(entry.note || `Stock count audit (${delta >= 0 ? `+${delta}` : delta})`, 240),
+          supplierId: '',
+          createdAt: serverTimestamp()
+        });
+      }
+      await batch.commit();
+    }
+    return changed.length;
+  } catch (error) {
+    handleFirestoreError(error, OperationType.WRITE, path);
+  }
+}
+
+// --- Full Shop JSON Backup & Safe Restore ---
+export interface ShopBackupFile {
+  app: 'StockPilot';
+  version: 1;
+  exportedAt: string;
+  business: Partial<Business>;
+  data: WorkspaceData;
+}
+
+export async function fetchAllWorkspaceForBackup(business: Business): Promise<ShopBackupFile> {
+  const data = await loadWorkspaceData(business.id);
+  const { privacyPinHash: _pin, ...safeBusiness } = business;
+  void _pin;
+  return {
+    app: 'StockPilot',
+    version: 1,
+    exportedAt: new Date().toISOString(),
+    business: safeBusiness,
+    data
+  };
+}
+
+function sanitizeDocId(raw: unknown, prefix: string): string {
+  const cleaned = String(raw || '').replace(/[^a-zA-Z0-9_\-]/g, '').slice(0, 128);
+  return cleaned.length > 0 ? cleaned : makeId(prefix);
+}
+
+export async function restoreBackupToCloud(
+  businessId: string,
+  backup: ShopBackupFile
+): Promise<{ products: number; customers: number; suppliers: number; expenses: number; sales: number }> {
+  const existing = await loadWorkspaceData(businessId);
+  const existingProductIds = new Set(existing.products.map((p) => p.id));
+  const existingCustomerIds = new Set(existing.customers.map((c) => c.id));
+  const existingSupplierIds = new Set(existing.suppliers.map((s) => s.id));
+  const existingExpenseIds = new Set(existing.expenses.map((e) => e.id));
+  const existingSaleIds = new Set(existing.sales.map((s) => s.id));
+  const existingSaleItemIds = new Set(existing.saleItems.map((i) => i.id));
+  const existingMovementIds = new Set(existing.stockMovements.map((m) => m.id));
+  const existingCustPayIds = new Set(existing.customerPayments.map((p) => p.id));
+  const existingSupPurIds = new Set(existing.supplierPurchases.map((p) => p.id));
+  const existingSupPayIds = new Set(existing.supplierPayments.map((p) => p.id));
+
+  const ops: Array<(batch: ReturnType<typeof writeBatch>) => void> = [];
+  const counts = { products: 0, customers: 0, suppliers: 0, expenses: 0, sales: 0 };
+
+  const d = backup.data || ({} as WorkspaceData);
+
+  // Restore business profile fields safely (never overwrite privacyPinHash or ownerId/email)
+  if (backup.business) {
+    const b = backup.business;
+    await updateBusiness(businessId, {
+      ...(b.name ? { name: b.name } : {}),
+      ...(b.ownerName ? { ownerName: b.ownerName } : {}),
+      ...(b.businessType ? { businessType: b.businessType } : {}),
+      ...(b.phone !== undefined ? { phone: b.phone } : {}),
+      ...(b.address !== undefined ? { address: b.address } : {}),
+      ...(b.bankName !== undefined ? { bankName: b.bankName } : {}),
+      ...(b.accountNumber !== undefined ? { accountNumber: b.accountNumber } : {}),
+      ...(b.accountName !== undefined ? { accountName: b.accountName } : {}),
+      ...(b.receiptFooter !== undefined ? { receiptFooter: b.receiptFooter } : {})
+    });
+  }
+
+  for (const p of Array.isArray(d.products) ? d.products : []) {
+    const id = sanitizeDocId(p.id, 'prod');
+    const ref = doc(db, 'businesses', businessId, 'products', id);
+    const unitsPerPack = safeNonNegative(p.unitsPerPack ?? 0);
+    const fields = {
+      name: clamp(p.name || 'Unnamed Product', 140),
+      category: clamp(p.category || 'General', 80),
+      barcode: clamp(p.barcode, 64),
+      imageUrl: clamp(p.imageUrl, 65000),
+      purchaseCost: safeNonNegative(p.purchaseCost),
+      sellingPrice: safeNonNegative(p.sellingPrice),
+      quantity: safeNonNegative(p.quantity),
+      minStockLevel: safeNonNegative(p.minStockLevel),
+      ...(unitsPerPack > 1
+        ? {
+            packName: clamp(p.packName || 'Carton', 40),
+            unitsPerPack,
+            packPrice: safeNonNegative(p.packPrice ?? 0)
+          }
+        : {}),
+      updatedAt: serverTimestamp()
+    };
+    if (existingProductIds.has(id)) {
+      ops.push((batch) => batch.update(ref, fields));
+    } else {
+      ops.push((batch) =>
+        batch.set(ref, { ownerId: businessId, businessId, ...fields, createdAt: serverTimestamp() })
+      );
+    }
+    counts.products++;
+  }
+
+  for (const s of Array.isArray(d.suppliers) ? d.suppliers : []) {
+    const id = sanitizeDocId(s.id, 'sup');
+    const ref = doc(db, 'businesses', businessId, 'suppliers', id);
+    const fields = {
+      name: clamp(s.name || 'Supplier', 120),
+      phone: clamp(s.phone, 32),
+      email: clamp(s.email, 160),
+      address: clamp(s.address, 240),
+      outstandingBalance: safeNonNegative(s.outstandingBalance),
+      updatedAt: serverTimestamp()
+    };
+    if (existingSupplierIds.has(id)) {
+      ops.push((batch) => batch.update(ref, fields));
+    } else {
+      ops.push((batch) =>
+        batch.set(ref, { ownerId: businessId, businessId, ...fields, createdAt: serverTimestamp() })
+      );
+    }
+    counts.suppliers++;
+  }
+
+  for (const c of Array.isArray(d.customers) ? d.customers : []) {
+    const id = sanitizeDocId(c.id, 'cust');
+    const ref = doc(db, 'businesses', businessId, 'customers', id);
+    if (existingCustomerIds.has(id)) {
+      ops.push((batch) =>
+        batch.update(ref, {
+          name: clamp(c.name || 'Customer', 120),
+          phone: clamp(c.phone, 32),
+          address: clamp(c.address, 240),
+          creditLimit: safeNonNegative(c.creditLimit ?? 0),
+          notes: clamp(c.notes, 240),
+          updatedAt: serverTimestamp()
+        })
+      );
+    } else {
+      ops.push((batch) =>
+        batch.set(ref, {
+          ownerId: businessId,
+          businessId,
+          name: clamp(c.name || 'Customer', 120),
+          phone: clamp(c.phone, 32),
+          address: clamp(c.address, 240),
+          totalCredit: safeNonNegative(c.totalCredit),
+          totalPaid: safeNonNegative(c.totalPaid),
+          balanceOwed: safeNonNegative(c.balanceOwed),
+          creditLimit: safeNonNegative(c.creditLimit ?? 0),
+          notes: clamp(c.notes, 240),
+          createdAt: serverTimestamp(),
+          updatedAt: serverTimestamp()
+        })
+      );
+    }
+    counts.customers++;
+  }
+
+  for (const e of Array.isArray(d.expenses) ? d.expenses : []) {
+    const amt = safePositive(e.amount);
+    if (amt <= 0) continue;
+    const id = sanitizeDocId(e.id, 'exp');
+    const ref = doc(db, 'businesses', businessId, 'expenses', id);
+    const validCategories = ['Transportation', 'Electricity', 'Rent', 'Staff Payments', 'Repairs', 'Packaging', 'Other'];
+    const category = validCategories.includes(e.category) ? e.category : 'Other';
+    const fields = {
+      category,
+      amount: amt,
+      description: clamp(e.description, 240),
+      expenseDate: safeDateString(e.expenseDate),
+      updatedAt: serverTimestamp()
+    };
+    if (existingExpenseIds.has(id)) {
+      ops.push((batch) => batch.update(ref, fields));
+    } else {
+      ops.push((batch) =>
+        batch.set(ref, { ownerId: businessId, businessId, ...fields, createdAt: serverTimestamp() })
+      );
+    }
+    counts.expenses++;
+  }
+
+  const allKnownCustomers = new Set([
+    ...existingCustomerIds,
+    ...(Array.isArray(d.customers) ? d.customers.map((c) => sanitizeDocId(c.id, 'cust')) : [])
+  ]);
+  const allKnownProducts = new Set([
+    ...existingProductIds,
+    ...(Array.isArray(d.products) ? d.products.map((p) => sanitizeDocId(p.id, 'prod')) : [])
+  ]);
+  const allKnownSuppliers = new Set([
+    ...existingSupplierIds,
+    ...(Array.isArray(d.suppliers) ? d.suppliers.map((s) => sanitizeDocId(s.id, 'sup')) : [])
+  ]);
+  const allKnownSales = new Set([...existingSaleIds]);
+
+  for (const s of Array.isArray(d.sales) ? d.sales : []) {
+    const id = sanitizeDocId(s.id, 'sale');
+    if (existingSaleIds.has(id)) continue;
+    const cid = s.customerId ? sanitizeDocId(s.customerId, 'cust') : '';
+    const safeCid = cid && allKnownCustomers.has(cid) ? cid : '';
+    const validStatus = ['paid', 'partial', 'credit', 'voided'].includes(s.status) ? s.status : 'paid';
+    const validMethod = ['Cash', 'Bank Transfer', 'POS', 'Split', 'Credit'].includes(s.paymentMethod) ? s.paymentMethod : 'Cash';
+    ops.push((batch) =>
+      batch.set(doc(db, 'businesses', businessId, 'sales', id), {
+        ownerId: businessId,
+        businessId,
+        receiptNumber: clamp(s.receiptNumber || `SP-BKP-${id.slice(-5)}`, 64),
+        totalAmount: safeNonNegative(s.totalAmount),
+        totalCost: safeNonNegative(s.totalCost),
+        subtotalAmount: safeNonNegative(s.subtotalAmount ?? s.totalAmount),
+        discountAmount: safeNonNegative(s.discountAmount ?? 0),
+        splitCash: safeNonNegative(s.splitCash ?? 0),
+        splitTransfer: safeNonNegative(s.splitTransfer ?? 0),
+        splitPos: safeNonNegative(s.splitPos ?? 0),
+        amountPaid: safeNonNegative(s.amountPaid),
+        balanceDue: safeNonNegative(s.balanceDue),
+        paymentMethod: validMethod,
+        customerId: safeCid,
+        customerName: clamp(s.customerName || 'Walk-in Customer', 120),
+        customerPhone: clamp(s.customerPhone, 32),
+        status: validStatus,
+        ...(s.voidedAt ? { voidedAt: clamp(s.voidedAt, 40) } : {}),
+        ...(s.voidReason ? { voidReason: clamp(s.voidReason, 200) } : {}),
+        createdAt: serverTimestamp(),
+        updatedAt: serverTimestamp()
+      })
+    );
+    allKnownSales.add(id);
+    counts.sales++;
+  }
+
+  for (const item of Array.isArray(d.saleItems) ? d.saleItems : []) {
+    const id = sanitizeDocId(item.id, 'sitem');
+    if (existingSaleItemIds.has(id)) continue;
+    const sid = sanitizeDocId(item.saleId, 'sale');
+    const pid = sanitizeDocId(item.productId, 'prod');
+    if (!allKnownSales.has(sid) || item.quantity <= 0) continue;
+    ops.push((batch) =>
+      batch.set(doc(db, 'businesses', businessId, 'sale_items', id), {
+        ownerId: businessId,
+        businessId,
+        saleId: sid,
+        productId: pid,
+        productName: clamp(item.productName || 'Item', 140),
+        quantity: Math.min(1000000, Math.max(1, Number(item.quantity))),
+        ...(item.unitLabel ? { unitLabel: clamp(item.unitLabel, 40) } : {}),
+        ...(item.packsSold !== undefined ? { packsSold: safeNonNegative(item.packsSold) } : {}),
+        unitCostSnapshot: safeNonNegative(item.unitCostSnapshot),
+        unitPriceSnapshot: safeNonNegative(item.unitPriceSnapshot),
+        subtotal: safeNonNegative(item.subtotal),
+        createdAt: serverTimestamp()
+      })
+    );
+  }
+
+  for (const m of Array.isArray(d.stockMovements) ? d.stockMovements : []) {
+    const id = sanitizeDocId(m.id, 'mov');
+    if (existingMovementIds.has(id)) continue;
+    const pid = sanitizeDocId(m.productId, 'prod');
+    if (!allKnownProducts.has(pid)) continue;
+    const validType = ['purchase', 'sale', 'damaged', 'returned', 'adjustment'].includes(m.type) ? m.type : 'adjustment';
+    ops.push((batch) =>
+      batch.set(doc(db, 'businesses', businessId, 'stock_movements', id), {
+        ownerId: businessId,
+        businessId,
+        productId: pid,
+        productName: clamp(m.productName || 'Product', 140),
+        type: validType,
+        quantityChange: Math.max(-10000000, Math.min(10000000, Number(m.quantityChange) || 0)),
+        previousQty: safeNonNegative(m.previousQty),
+        newQty: safeNonNegative(m.newQty),
+        unitCost: safeNonNegative(m.unitCost),
+        note: clamp(m.note, 240),
+        supplierId: m.supplierId && allKnownSuppliers.has(sanitizeDocId(m.supplierId, 'sup')) ? sanitizeDocId(m.supplierId, 'sup') : '',
+        createdAt: serverTimestamp()
+      })
+    );
+  }
+
+  for (const cp of Array.isArray(d.customerPayments) ? d.customerPayments : []) {
+    const id = sanitizeDocId(cp.id, 'cpay');
+    if (existingCustPayIds.has(id)) continue;
+    const cid = sanitizeDocId(cp.customerId, 'cust');
+    const amt = safePositive(cp.amount);
+    if (!allKnownCustomers.has(cid) || amt <= 0) continue;
+    const method = ['Cash', 'Bank Transfer', 'POS'].includes(cp.paymentMethod) ? cp.paymentMethod : 'Cash';
+    ops.push((batch) =>
+      batch.set(doc(db, 'businesses', businessId, 'customer_payments', id), {
+        ownerId: businessId,
+        businessId,
+        customerId: cid,
+        customerName: clamp(cp.customerName || 'Customer', 120),
+        amount: amt,
+        paymentMethod: method,
+        note: clamp(cp.note, 240),
+        paymentDate: safeDateString(cp.paymentDate),
+        createdAt: serverTimestamp()
+      })
+    );
+  }
+
+  for (const sp of Array.isArray(d.supplierPurchases) ? d.supplierPurchases : []) {
+    const id = sanitizeDocId(sp.id, 'spur');
+    if (existingSupPurIds.has(id)) continue;
+    const supId = sanitizeDocId(sp.supplierId, 'sup');
+    if (!allKnownSuppliers.has(supId)) continue;
+    ops.push((batch) =>
+      batch.set(doc(db, 'businesses', businessId, 'supplier_purchases', id), {
+        ownerId: businessId,
+        businessId,
+        supplierId: supId,
+        totalAmount: safeNonNegative(sp.totalAmount),
+        amountPaid: safeNonNegative(sp.amountPaid),
+        balanceDue: safeNonNegative(sp.balanceDue),
+        note: clamp(sp.note, 240),
+        purchaseDate: safeDateString(sp.purchaseDate),
+        createdAt: serverTimestamp()
+      })
+    );
+  }
+
+  for (const pay of Array.isArray(d.supplierPayments) ? d.supplierPayments : []) {
+    const id = sanitizeDocId(pay.id, 'spay');
+    if (existingSupPayIds.has(id)) continue;
+    const supId = sanitizeDocId(pay.supplierId, 'sup');
+    const amt = safePositive(pay.amount);
+    if (!allKnownSuppliers.has(supId) || amt <= 0) continue;
+    const method = ['Cash', 'Bank Transfer', 'POS'].includes(pay.paymentMethod) ? pay.paymentMethod : 'Cash';
+    ops.push((batch) =>
+      batch.set(doc(db, 'businesses', businessId, 'supplier_payments', id), {
+        ownerId: businessId,
+        businessId,
+        supplierId: supId,
+        amount: amt,
+        paymentMethod: method,
+        note: clamp(pay.note, 240),
+        paymentDate: safeDateString(pay.paymentDate),
+        createdAt: serverTimestamp()
+      })
+    );
+  }
+
+  const CHUNK = 400;
+  for (let i = 0; i < ops.length; i += CHUNK) {
+    const batch = writeBatch(db);
+    for (const fn of ops.slice(i, i + CHUNK)) {
+      fn(batch);
+    }
+    await batch.commit();
+  }
+
+  return counts;
 }

@@ -43,7 +43,8 @@ import {
   PauseCircle,
   Play,
   RotateCcw,
-  Copy
+  Copy,
+  Percent
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -61,6 +62,7 @@ import {
   signOutUser
 } from './lib/firebase';
 import {
+  adminLoadAllUpgradeRequests,
   completeSale,
   compressImageFile,
   createBusiness,
@@ -79,6 +81,7 @@ import {
   type CustomerPayment,
   type Expense,
   type PaymentMethod,
+  type PlanType,
   type Product,
   type Sale,
   type SaleItem,
@@ -87,12 +90,28 @@ import {
   type SupplierPayment,
   type SupplierPurchase
 } from './lib/types';
+import {
+  FREE_PRODUCT_LIMIT,
+  getEffectivePlan,
+  hasPlanAccess,
+  isAdminEmail,
+  isPlanExpired,
+  OPAY_ACCOUNT,
+  PLAN_LIST,
+  PLAN_MAP,
+  type FeatureGateKey
+} from './lib/plans';
 import { buildReceiptMessage, buildWhatsAppUrl, formatBankDetails, formatNaira, formatStockDisplay } from './lib/whatsapp';
+import AdminUpgradesTab from './components/AdminUpgradesTab';
 import BarcodeScannerModal from './components/BarcodeScannerModal';
 import DebtorsTab from './components/DebtorsTab';
 import { OfflineIndicator, PWAInstallButton } from './components/PWAInstall';
+import { TabUpgradeGate, UpgradePromptModal } from './components/PlanGateModal';
 import { PinPromptModal, VoidSaleModal } from './components/PrivacyPinModal';
 import { DailyClosingModal, RestockOrderModal } from './components/ShopModalsExtra';
+import BulkPriceModal from './components/BulkPriceModal';
+import StockCountModal from './components/StockCountModal';
+import FaqSection from './components/FaqSection';
 import {
   AiAdvisorTab,
   ExpensesTab,
@@ -118,7 +137,8 @@ type TabType =
   | 'suppliers'
   | 'reports'
   | 'ai_advisor'
-  | 'settings';
+  | 'settings'
+  | 'admin_upgrades';
 
 export default function App() {
   // Auth & Workspace state
@@ -151,7 +171,17 @@ export default function App() {
   const [dataLoading, setDataLoading] = useState(false);
 
   // UI state
-  const [activeTab, setActiveTab] = useState<TabType>('overview');
+  const [activeTab, setActiveTab] = useState<TabType>(() => {
+    try {
+      const params = new URLSearchParams(window.location.search);
+      if (params.get('tab') === 'settings') {
+        return 'settings';
+      }
+    } catch {
+      // ignore
+    }
+    return 'overview';
+  });
   const [moreDrawerOpen, setMoreDrawerOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [toast, setToast] = useState<{ message: string; type: 'success' | 'error' } | null>(null);
@@ -170,6 +200,10 @@ export default function App() {
   const [pinUnlocked, setPinUnlocked] = useState(false);
   const [pinModalOpen, setPinModalOpen] = useState(false);
   const [voidingSale, setVoidingSale] = useState<Sale | null>(null);
+  const [bulkPriceOpen, setBulkPriceOpen] = useState(false);
+  const [stockCountOpen, setStockCountOpen] = useState(false);
+  const [upgradeGateKey, setUpgradeGateKey] = useState<FeatureGateKey | null>(null);
+  const [pendingUpgradesCount, setPendingUpgradesCount] = useState(0);
   const [confirmAction, setConfirmAction] = useState<{
     title: string;
     message: string;
@@ -177,9 +211,16 @@ export default function App() {
   } | null>(null);
   const [confirmBusy, setConfirmBusy] = useState(false);
 
+  const toastTimerRef = useRef<number | null>(null);
   const showToast = (message: string, type: 'success' | 'error' = 'success') => {
+    if (toastTimerRef.current !== null) {
+      window.clearTimeout(toastTimerRef.current);
+    }
     setToast({ message, type });
-    setTimeout(() => setToast(null), 4000);
+    toastTimerRef.current = window.setTimeout(() => {
+      setToast(null);
+      toastTimerRef.current = null;
+    }, 4000);
   };
 
   const refreshWorkspace = async (bizId: string) => {
@@ -220,6 +261,7 @@ export default function App() {
         setCustomerPayments([]);
         setStockMovements([]);
         setNotifications([]);
+        setPendingUpgradesCount(0);
         setAuthReady(true);
         return;
       }
@@ -235,6 +277,13 @@ export default function App() {
           setBusiness(null);
           setObName(user.displayName || '');
           setNeedsOnboarding(true);
+        }
+        if (isAdminEmail(user.email)) {
+          adminLoadAllUpgradeRequests()
+            .then((rows) => setPendingUpgradesCount(rows.filter((r) => r.status === 'pending').length))
+            .catch(() => {
+              // Ignore non-critical admin badge check
+            });
         }
       } catch (err) {
         showToast(extractFirebaseErrorMessage(err), 'error');
@@ -270,8 +319,7 @@ export default function App() {
         name: obBusinessName,
         businessType: obType,
         phone: obPhone,
-        address: obAddress,
-        plan: 'free'
+        address: obAddress
       });
       setBusiness(biz);
       setNeedsOnboarding(false);
@@ -303,6 +351,22 @@ export default function App() {
 
   const unreadCount = useMemo(() => notifications.filter((n) => !n.isRead).length, [notifications]);
   const privacyLocked = Boolean(business?.privacyPinHash) && !pinUnlocked;
+  const isAdmin = isAdminEmail(firebaseUser?.email);
+  const effectivePlan = getEffectivePlan(business);
+
+  const handleRequireUpgrade = (gate: FeatureGateKey) => {
+    setUpgradeGateKey(gate);
+  };
+
+  const handleAddProduct = (barcode = '') => {
+    if (!hasPlanAccess(effectivePlan, 'starter') && products.length >= FREE_PRODUCT_LIMIT) {
+      setUpgradeGateKey('unlimited_products');
+      return;
+    }
+    setEditingProduct(null);
+    setPrefillBarcode(barcode);
+    setProductModalOpen(true);
+  };
 
   // --- Boot Loading Screen ---
   if (!authReady) {
@@ -430,6 +494,7 @@ export default function App() {
             <nav className="hidden md:flex items-center gap-6 text-sm font-medium text-slate-600">
               <a href="#features" className="hover:text-slate-900">Features</a>
               <a href="#pricing" className="hover:text-slate-900">Pricing</a>
+              <a href="#faq" className="hover:text-slate-900">FAQ</a>
             </nav>
             <div className="flex items-center gap-2">
               <PWAInstallButton compact />
@@ -524,34 +589,29 @@ export default function App() {
         <section id="pricing" className="max-w-6xl mx-auto px-4 sm:px-6 py-16 sm:py-20 space-y-10">
           <div className="text-center max-w-xl mx-auto">
             <h2 className="text-2xl sm:text-3xl font-extrabold text-slate-900">Simple Naira Pricing</h2>
-            <p className="text-sm text-slate-600 mt-2">Start completely free today and scale as your shop grows.</p>
+            <p className="text-sm text-slate-600 mt-2">Start free with up to {FREE_PRODUCT_LIMIT} products, and upgrade anytime via OPay as your shop grows.</p>
           </div>
           <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
-            {[
-              { name: 'Free', price: '₦0', desc: 'Solo shop basics', items: ['Cloud products & POS', 'Barcode camera scan', 'Debtors book', 'Basic reports'] },
-              { name: 'Starter', price: '₦2,000', desc: 'Growing provision store', items: ['Unlimited products', 'Low-stock alerts', 'Expense tracking', 'WhatsApp receipts'], highlight: true },
-              { name: 'Business', price: '₦5,000', desc: 'Busy supermarket', items: ['Supplier payables', 'CSV & invoice import', 'Profit analytics', 'CSV exports'] },
-              { name: 'Premium', price: '₦10,000', desc: 'Wholesale operations', items: ['Wholesale research', 'Priority cloud tools', 'Advanced reporting', 'Dedicated support'] }
-            ].map((tier) => (
+            {PLAN_LIST.map((tier) => (
               <div
-                key={tier.name}
+                key={tier.id}
                 className={`rounded-2xl p-5 border flex flex-col gap-4 ${
                   tier.highlight ? 'bg-white border-emerald-600 ring-1 ring-emerald-600 shadow-sm' : 'bg-white border-slate-200'
                 }`}
               >
                 <div>
                   <h3 className="text-base font-bold text-slate-900">{tier.name}</h3>
-                  <p className="text-xs text-slate-500">{tier.desc}</p>
+                  <p className="text-xs text-slate-500">{tier.summary}</p>
                   <p className="text-2xl font-extrabold text-slate-900 tabular-nums mt-3">
-                    {tier.price}
+                    {tier.price === 0 ? '₦0' : formatNaira(tier.price)}
                     <span className="text-xs font-medium text-slate-500">/month</span>
                   </p>
                 </div>
                 <ul className="space-y-2 text-xs text-slate-600 flex-1">
-                  {tier.items.map((it) => (
-                    <li key={it} className="flex items-center gap-2">
-                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0" />
-                      {it}
+                  {tier.features.map((it) => (
+                    <li key={it} className="flex items-start gap-2">
+                      <CheckCircle2 className="w-4 h-4 text-emerald-600 shrink-0 mt-0.5" />
+                      <span>{it}</span>
                     </li>
                   ))}
                 </ul>
@@ -562,10 +622,37 @@ export default function App() {
                     tier.highlight ? 'bg-emerald-600 text-white hover:bg-emerald-700' : 'bg-slate-900 text-white hover:bg-slate-800'
                   }`}
                 >
-                  Get Started
+                  {tier.price === 0 ? 'Start Free' : 'Get Started'}
                 </button>
               </div>
             ))}
+          </div>
+          <div className="bg-emerald-50 border border-emerald-200 rounded-2xl p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div className="space-y-1 text-xs text-emerald-950">
+              <p className="font-bold text-sm">How to pay for Starter, Business, or Premium</p>
+              <p className="text-emerald-900">
+                Transfer directly to <strong>{OPAY_ACCOUNT.bankName} • {OPAY_ACCOUNT.accountNumber} • {OPAY_ACCOUNT.accountName}</strong>, submit your payment request inside Settings, and send your receipt screenshot on WhatsApp for 30-day activation.
+              </p>
+            </div>
+            <a
+              href={buildWhatsAppUrl(
+                OPAY_ACCOUNT.whatsappDisplay,
+                `Hello ${OPAY_ACCOUNT.accountName}, I want to upgrade my StockPilot plan and send proof of payment.`
+              )}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 shrink-0"
+            >
+              <MessageCircle className="w-4 h-4" />
+              WhatsApp {OPAY_ACCOUNT.whatsappDisplay}
+            </a>
+          </div>
+        </section>
+
+        {/* FAQ */}
+        <section id="faq" className="bg-white border-t border-slate-200 py-16 sm:py-20">
+          <div className="max-w-3xl mx-auto px-4 sm:px-6">
+            <FaqSection />
           </div>
         </section>
 
@@ -597,7 +684,16 @@ export default function App() {
     { id: 'suppliers', label: 'Suppliers', icon: Truck },
     { id: 'reports', label: 'Reports', icon: BarChart3 },
     { id: 'ai_advisor', label: 'Docs & Research', icon: FileText },
-    { id: 'settings', label: 'Settings', icon: SettingsIcon }
+    { id: 'settings', label: 'Settings', icon: SettingsIcon },
+    ...(isAdmin
+      ? [
+          {
+            id: 'admin_upgrades' as TabType,
+            label: pendingUpgradesCount > 0 ? `Admin Upgrades (${pendingUpgradesCount})` : 'Admin Upgrades',
+            icon: ShieldCheck
+          }
+        ]
+      : [])
   ];
 
   const allNav = [...primaryNav, ...secondaryNav];
@@ -640,7 +736,10 @@ export default function App() {
           <PWAInstallButton />
           <div className="px-3 py-2 rounded-xl bg-slate-50 flex items-center gap-2 text-[11px] text-slate-600">
             <Cloud className="w-3.5 h-3.5 text-emerald-600 shrink-0" />
-            <span className="truncate">Cloud synced • {business.plan}</span>
+            <span className="truncate">
+              Cloud synced • {PLAN_MAP[effectivePlan].name}
+              {isPlanExpired(business) ? ' (Expired)' : ''}
+            </span>
           </div>
           <button
             type="button"
@@ -790,11 +889,7 @@ export default function App() {
                   customers={customers}
                   privacyLocked={privacyLocked}
                   onGoToTab={setActiveTab}
-                  onAddProduct={() => {
-                    setEditingProduct(null);
-                    setPrefillBarcode('');
-                    setProductModalOpen(true);
-                  }}
+                  onAddProduct={() => handleAddProduct('')}
                   onImportCsv={() => setCsvImportOpen(true)}
                   onRestockProduct={(p) => {
                     setStockModalProduct(p);
@@ -802,20 +897,31 @@ export default function App() {
                   }}
                   onViewReceipt={(s) => openReceipt(s)}
                   onOpenDailyClosing={() => setDailyClosingOpen(true)}
-                  onOpenRestockOrder={() => setRestockModalOpen(true)}
+                  onOpenRestockOrder={() => {
+                    if (!hasPlanAccess(effectivePlan, 'starter')) {
+                      setUpgradeGateKey('whatsapp_share');
+                      return;
+                    }
+                    setRestockModalOpen(true);
+                  }}
                 />
               )}
 
               {activeTab === 'products' && (
                 <ProductsTab
                   products={products}
+                  effectivePlan={effectivePlan}
                   privacyLocked={privacyLocked}
-                  onAddClick={(barcode = '') => {
-                    setEditingProduct(null);
-                    setPrefillBarcode(barcode);
-                    setProductModalOpen(true);
-                  }}
+                  onRequireUpgrade={handleRequireUpgrade}
+                  onAddClick={(barcode = '') => handleAddProduct(barcode)}
                   onImportCsvClick={() => setCsvImportOpen(true)}
+                  onOpenBulkPrice={() => {
+                    if (!hasPlanAccess(effectivePlan, 'business')) {
+                      setUpgradeGateKey('bulk_price');
+                      return;
+                    }
+                    setBulkPriceOpen(true);
+                  }}
                   onEditClick={(p) => {
                     setEditingProduct(p);
                     setPrefillBarcode('');
@@ -839,22 +945,26 @@ export default function App() {
               {activeTab === 'sales' && (
                 <SalesTab
                   business={business}
+                  effectivePlan={effectivePlan}
                   products={products}
                   sales={sales}
                   saleItems={saleItems}
                   customers={customers}
+                  onRequireUpgrade={handleRequireUpgrade}
                   onSaleCompleted={async (sale, items) => {
                     await refreshWorkspace(business.id);
                     openReceipt(sale, items);
                     showToast(`Sale ${sale.receiptNumber} saved to cloud!`, 'success');
                   }}
-                  onQuickAddBarcode={(barcode) => {
-                    setEditingProduct(null);
-                    setPrefillBarcode(barcode);
-                    setProductModalOpen(true);
-                  }}
+                  onQuickAddBarcode={(barcode) => handleAddProduct(barcode)}
                   onViewReceipt={(s) => openReceipt(s)}
-                  onVoidSale={(s) => setVoidingSale(s)}
+                  onVoidSale={(s) => {
+                    if (!hasPlanAccess(effectivePlan, 'business')) {
+                      setUpgradeGateKey('void_sale');
+                      return;
+                    }
+                    setVoidingSale(s);
+                  }}
                   showToast={showToast}
                 />
               )}
@@ -867,6 +977,7 @@ export default function App() {
                   sales={sales}
                   onDataChanged={() => refreshWorkspace(business.id)}
                   onViewReceipt={(s) => openReceipt(s)}
+                  onRequireUpgrade={handleRequireUpgrade}
                   showToast={showToast}
                   onConfirmDelete={openConfirmDelete}
                 />
@@ -876,6 +987,9 @@ export default function App() {
                 <InventoryTab
                   products={products}
                   stockMovements={stockMovements}
+                  canStockCount={hasPlanAccess(effectivePlan, 'business')}
+                  canWhatsappRestock={hasPlanAccess(effectivePlan, 'starter')}
+                  onRequireUpgrade={handleRequireUpgrade}
                   onAdjustProduct={(p) => {
                     setStockModalProduct(p);
                     setStockModalOpen(true);
@@ -885,55 +999,84 @@ export default function App() {
                     setStockModalOpen(true);
                   }}
                   onOpenRestockOrder={() => setRestockModalOpen(true)}
+                  onOpenStockCount={() => setStockCountOpen(true)}
                 />
               )}
 
-              {activeTab === 'expenses' && (
-                <ExpensesTab
-                  expenses={expenses}
-                  businessId={business.id}
-                  onSaved={() => refreshWorkspace(business.id)}
-                  onDeleteClick={openConfirmDelete}
-                  showToast={showToast}
-                />
-              )}
+              {activeTab === 'expenses' &&
+                (hasPlanAccess(effectivePlan, 'starter') ? (
+                  <ExpensesTab
+                    expenses={expenses}
+                    businessId={business.id}
+                    onSaved={() => refreshWorkspace(business.id)}
+                    onDeleteClick={openConfirmDelete}
+                    showToast={showToast}
+                  />
+                ) : (
+                  <TabUpgradeGate
+                    gateKey="expenses"
+                    currentPlan={effectivePlan}
+                    onGoToUpgrade={() => setActiveTab('settings')}
+                  />
+                ))}
 
-              {activeTab === 'suppliers' && (
-                <SuppliersTab
-                  suppliers={suppliers}
-                  supplierPurchases={supplierPurchases}
-                  supplierPayments={supplierPayments}
-                  products={products}
-                  businessId={business.id}
-                  onDataChanged={() => refreshWorkspace(business.id)}
-                  showToast={showToast}
-                />
-              )}
+              {activeTab === 'suppliers' &&
+                (hasPlanAccess(effectivePlan, 'business') ? (
+                  <SuppliersTab
+                    suppliers={suppliers}
+                    supplierPurchases={supplierPurchases}
+                    supplierPayments={supplierPayments}
+                    products={products}
+                    businessId={business.id}
+                    onDataChanged={() => refreshWorkspace(business.id)}
+                    showToast={showToast}
+                  />
+                ) : (
+                  <TabUpgradeGate
+                    gateKey="suppliers"
+                    currentPlan={effectivePlan}
+                    onGoToUpgrade={() => setActiveTab('settings')}
+                  />
+                ))}
 
-              {activeTab === 'reports' && (
-                <ReportsTab
-                  business={business}
-                  sales={sales}
-                  saleItems={saleItems}
-                  expenses={expenses}
-                  products={products}
-                  privacyLocked={privacyLocked}
-                  onUnlocked={() => setPinUnlocked(true)}
-                  onAdjustProduct={(p) => {
-                    setStockModalProduct(p);
-                    setStockModalOpen(true);
-                  }}
-                  onOpenDailyClosing={() => setDailyClosingOpen(true)}
-                />
-              )}
+              {activeTab === 'reports' &&
+                (hasPlanAccess(effectivePlan, 'business') ? (
+                  <ReportsTab
+                    business={business}
+                    sales={sales}
+                    saleItems={saleItems}
+                    expenses={expenses}
+                    products={products}
+                    privacyLocked={privacyLocked}
+                    onUnlocked={() => setPinUnlocked(true)}
+                    onAdjustProduct={(p) => {
+                      setStockModalProduct(p);
+                      setStockModalOpen(true);
+                    }}
+                    onOpenDailyClosing={() => setDailyClosingOpen(true)}
+                  />
+                ) : (
+                  <TabUpgradeGate
+                    gateKey="reports"
+                    currentPlan={effectivePlan}
+                    onGoToUpgrade={() => setActiveTab('settings')}
+                  />
+                ))}
 
-              {activeTab === 'ai_advisor' && (
-                <AiAdvisorTab
-                  businessId={business.id}
-                  onProductsImported={() => refreshWorkspace(business.id)}
-                  showToast={showToast}
-                />
-              )}
+              {activeTab === 'ai_advisor' &&
+                (hasPlanAccess(effectivePlan, 'premium') ? (
+                  <AiAdvisorTab
+                    businessId={business.id}
+                    onProductsImported={() => refreshWorkspace(business.id)}
+                    showToast={showToast}
+                  />
+                ) : (
+                  <TabUpgradeGate
+                    gateKey="docs_research"
+                    currentPlan={effectivePlan}
+                    onGoToUpgrade={() => setActiveTab('settings')}
+                  />
+                ))}
 
               {activeTab === 'settings' && (
                 <SettingsTab
@@ -947,6 +1090,17 @@ export default function App() {
                     }
                     setBusiness(next);
                   }}
+                  onDataRestored={() => refreshWorkspace(business.id)}
+                  onRequireUpgrade={handleRequireUpgrade}
+                  showToast={showToast}
+                />
+              )}
+
+              {activeTab === 'admin_upgrades' && isAdmin && (
+                <AdminUpgradesTab
+                  currentBusiness={business}
+                  onCurrentBusinessUpdated={setBusiness}
+                  onPendingCountChange={setPendingUpgradesCount}
                   showToast={showToast}
                 />
               )}
@@ -1042,6 +1196,11 @@ export default function App() {
           businessId={business.id}
           product={editingProduct}
           initialBarcode={prefillBarcode}
+          canUsePackPricing={hasPlanAccess(effectivePlan, 'starter')}
+          onRequireUpgrade={(g) => {
+            setProductModalOpen(false);
+            setUpgradeGateKey(g);
+          }}
           onClose={() => setProductModalOpen(false)}
           onSaved={async () => {
             setProductModalOpen(false);
@@ -1055,6 +1214,12 @@ export default function App() {
       {csvImportOpen && (
         <CsvImportModal
           businessId={business.id}
+          currentProductCount={products.length}
+          canUnlimitedProducts={hasPlanAccess(effectivePlan, 'starter')}
+          onRequireUpgrade={(g) => {
+            setCsvImportOpen(false);
+            setUpgradeGateKey(g);
+          }}
           onClose={() => setCsvImportOpen(false)}
           onImported={async () => {
             setCsvImportOpen(false);
@@ -1085,6 +1250,13 @@ export default function App() {
           business={business}
           sale={receiptSale}
           items={receiptItemsOverride || saleItems.filter((i) => i.saleId === receiptSale.id)}
+          canWhatsappShare={hasPlanAccess(effectivePlan, 'starter')}
+          canVoidSale={hasPlanAccess(effectivePlan, 'business')}
+          onRequireUpgrade={(g) => {
+            setReceiptSale(null);
+            setReceiptItemsOverride(null);
+            setUpgradeGateKey(g);
+          }}
           onClose={() => {
             setReceiptSale(null);
             setReceiptItemsOverride(null);
@@ -1105,7 +1277,24 @@ export default function App() {
           customerPayments={customerPayments}
           products={products}
           privacyLocked={privacyLocked}
+          onBusinessUpdated={(next) => setBusiness(next)}
+          onRequireUpgrade={(g) => {
+            setDailyClosingOpen(false);
+            setUpgradeGateKey(g);
+          }}
           onClose={() => setDailyClosingOpen(false)}
+        />
+      )}
+
+      {upgradeGateKey && (
+        <UpgradePromptModal
+          gateKey={upgradeGateKey}
+          currentPlan={effectivePlan}
+          onUpgrade={() => {
+            setUpgradeGateKey(null);
+            setActiveTab('settings');
+          }}
+          onClose={() => setUpgradeGateKey(null)}
         />
       )}
 
@@ -1115,6 +1304,32 @@ export default function App() {
           products={products}
           suppliers={suppliers}
           onClose={() => setRestockModalOpen(false)}
+        />
+      )}
+
+      {bulkPriceOpen && products.length > 0 && (
+        <BulkPriceModal
+          businessId={business.id}
+          products={products}
+          onClose={() => setBulkPriceOpen(false)}
+          onSaved={async () => {
+            setBulkPriceOpen(false);
+            await refreshWorkspace(business.id);
+          }}
+          showToast={showToast}
+        />
+      )}
+
+      {stockCountOpen && products.length > 0 && (
+        <StockCountModal
+          businessId={business.id}
+          products={products}
+          onClose={() => setStockCountOpen(false)}
+          onSaved={async () => {
+            setStockCountOpen(false);
+            await refreshWorkspace(business.id);
+          }}
+          showToast={showToast}
         />
       )}
 
@@ -1586,23 +1801,33 @@ function OverviewTab({
 // ==================== PRODUCTS TAB (WITH BARCODE SCAN) ====================
 function ProductsTab({
   products,
+  effectivePlan,
   privacyLocked = false,
+  onRequireUpgrade,
   onAddClick,
   onImportCsvClick,
+  onOpenBulkPrice,
   onEditClick,
   onStockClick,
   onDeleteClick,
   showToast
 }: {
   products: Product[];
+  effectivePlan: PlanType;
   privacyLocked?: boolean;
+  onRequireUpgrade: (gate: FeatureGateKey) => void;
   onAddClick: (barcode?: string) => void;
   onImportCsvClick: () => void;
+  onOpenBulkPrice: () => void;
   onEditClick: (p: Product) => void;
   onStockClick: (p: Product) => void;
   onDeleteClick: (p: Product) => void;
   showToast: (msg: string, type?: 'success' | 'error') => void;
 }) {
+  const canPhotoLookup = hasPlanAccess(effectivePlan, 'premium');
+  const canBulkPrice = hasPlanAccess(effectivePlan, 'business');
+  const isFreePlan = !hasPlanAccess(effectivePlan, 'starter');
+
   const [search, setSearch] = useState('');
   const [categoryFilter, setCategoryFilter] = useState('all');
   const [statusFilter, setStatusFilter] = useState('all');
@@ -1636,9 +1861,9 @@ function ProductsTab({
           }))
         })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Photo search failed');
-      const ids = Array.isArray(data.results) ? data.results.map((r: { id: string }) => r.id) : [];
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || 'Photo search failed');
+      const ids = Array.isArray(data?.results) ? data.results.map((r: { id: string }) => r.id) : [];
       setPhotoMatchedIds(ids);
       if (ids.length === 0) {
         showToast('No close visual matches found — try a clearer photo.', 'error');
@@ -1701,17 +1926,36 @@ function ProductsTab({
       />
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h3 className="text-base font-bold text-slate-900">Products ({products.length})</h3>
+          <div className="flex flex-wrap items-center gap-2">
+            <h3 className="text-base font-bold text-slate-900">Products ({products.length})</h3>
+            {isFreePlan && (
+              <span
+                className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                  products.length >= FREE_PRODUCT_LIMIT
+                    ? 'bg-red-50 text-red-700 border border-red-200'
+                    : 'bg-slate-100 text-slate-700'
+                }`}
+              >
+                {products.length}/{FREE_PRODUCT_LIMIT} Free Slots
+              </span>
+            )}
+          </div>
           <p className="text-xs text-slate-500">Upload photos, assign barcodes, track carton &amp; piece prices</p>
         </div>
         <div className="flex flex-wrap gap-2">
           <button
             type="button"
             disabled={photoSearching}
-            onClick={() => photoInputRef.current?.click()}
+            onClick={() => {
+              if (!canPhotoLookup) {
+                onRequireUpgrade('photo_lookup');
+                return;
+              }
+              photoInputRef.current?.click();
+            }}
             className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold hover:bg-slate-50 disabled:opacity-50"
           >
-            <Camera className="w-4 h-4" />
+            {canPhotoLookup ? <Camera className="w-4 h-4" /> : <Lock className="w-3.5 h-3.5 text-amber-600" />}
             {photoSearching ? 'Matching…' : 'Match Photo'}
           </button>
           <button
@@ -1721,6 +1965,15 @@ function ProductsTab({
           >
             <ScanBarcode className="w-4 h-4" />
             Scan
+          </button>
+          <button
+            type="button"
+            disabled={canBulkPrice && products.length === 0}
+            onClick={onOpenBulkPrice}
+            className="inline-flex items-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-bold hover:bg-slate-50 disabled:opacity-50"
+          >
+            {canBulkPrice ? <Percent className="w-4 h-4" /> : <Lock className="w-3.5 h-3.5 text-amber-600" />}
+            Bulk Prices
           </button>
           <button
             type="button"
@@ -1882,10 +2135,12 @@ type HeldCart = {
 // ==================== PHONE-FIRST POS & SALES HISTORY ====================
 function SalesTab({
   business,
+  effectivePlan,
   products,
   sales,
   saleItems,
   customers,
+  onRequireUpgrade,
   onSaleCompleted,
   onQuickAddBarcode,
   onViewReceipt,
@@ -1893,16 +2148,24 @@ function SalesTab({
   showToast
 }: {
   business: Business;
+  effectivePlan: PlanType;
   products: Product[];
   sales: Sale[];
   saleItems: SaleItem[];
   customers: Customer[];
+  onRequireUpgrade: (gate: FeatureGateKey) => void;
   onSaleCompleted: (sale: Sale, items: SaleItem[]) => Promise<void>;
   onQuickAddBarcode: (barcode: string) => void;
   onViewReceipt: (sale: Sale) => void;
   onVoidSale: (sale: Sale) => void;
   showToast: (msg: string, type?: 'success' | 'error') => void;
 }) {
+  const canPackPricing = hasPlanAccess(effectivePlan, 'starter');
+  const canWhatsappShare = hasPlanAccess(effectivePlan, 'starter');
+  const canPosPro = hasPlanAccess(effectivePlan, 'business');
+  const canVoidSale = hasPlanAccess(effectivePlan, 'business');
+  const canPhotoLookup = hasPlanAccess(effectivePlan, 'premium');
+
   const heldStorageKey = `stockpilot_held_carts_${business.id}`;
   const [view, setView] = useState<'pos' | 'history'>('pos');
   const [search, setSearch] = useState('');
@@ -1910,7 +2173,8 @@ function SalesTab({
   const [heldCarts, setHeldCarts] = useState<HeldCart[]>(() => {
     try {
       const raw = localStorage.getItem(heldStorageKey);
-      return raw ? (JSON.parse(raw) as HeldCart[]) : [];
+      const parsed = raw ? JSON.parse(raw) : [];
+      return Array.isArray(parsed) ? (parsed as HeldCart[]) : [];
     } catch {
       return [];
     }
@@ -1943,6 +2207,10 @@ function SalesTab({
   };
 
   const handleHoldCart = () => {
+    if (!canPosPro) {
+      onRequireUpgrade('pos_pro');
+      return;
+    }
     if (!cart.length) return;
     const label = customerName.trim() || `Cart #${heldCarts.length + 1}`;
     const entry: HeldCart = {
@@ -1967,6 +2235,10 @@ function SalesTab({
   };
 
   const handleResumeCart = (entry: HeldCart) => {
+    if (!canPosPro) {
+      onRequireUpgrade('pos_pro');
+      return;
+    }
     const restored: Array<{ product: Product; quantity: number; mode: 'single' | 'pack' }> = [];
     for (const item of entry.cart) {
       const prod = products.find((p) => p.id === item.productId);
@@ -2087,9 +2359,9 @@ function SalesTab({
           }))
         })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Photo search failed');
-      const ids = Array.isArray(data.results) ? data.results.map((r: { id: string }) => r.id) : [];
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || 'Photo search failed');
+      const ids = Array.isArray(data?.results) ? data.results.map((r: { id: string }) => r.id) : [];
       setPhotoMatchedIds(ids);
       if (ids.length === 0) {
         showToast('No visual matches found — try a clearer photo.', 'error');
@@ -2239,9 +2511,18 @@ function SalesTab({
                     </button>
                     <button
                       type="button"
-                      onClick={() => setCartLineMode(line.product.id, 'pack')}
-                      className={`px-2 py-0.5 rounded-md text-[10px] font-bold ${line.mode === 'pack' ? 'bg-emerald-600 text-white' : 'text-slate-600'}`}
+                      onClick={() => {
+                        if (!canPackPricing) {
+                          onRequireUpgrade('pack_pricing');
+                          return;
+                        }
+                        setCartLineMode(line.product.id, 'pack');
+                      }}
+                      className={`inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold ${
+                        line.mode === 'pack' ? 'bg-emerald-600 text-white' : 'text-slate-600'
+                      }`}
                     >
+                      {!canPackPricing && <Lock className="w-2.5 h-2.5 text-amber-600" />}
                       {line.product.packName || 'Carton'} ({formatNaira(Number(line.product.packPrice))})
                     </button>
                   </div>
@@ -2256,24 +2537,34 @@ function SalesTab({
         <div>
           <label className="block text-[11px] font-semibold text-slate-600 mb-1">Payment Method</label>
           <div className="grid grid-cols-3 gap-1.5">
-            {(['Cash', 'Bank Transfer', 'POS', 'Split', 'Credit'] as PaymentMethod[]).map((m) => (
-              <button
-                key={m}
-                type="button"
-                onClick={() => setPaymentMethod(m)}
-                className={`py-2 px-1 rounded-lg text-[11px] font-semibold border ${
-                  paymentMethod === m
-                    ? m === 'Credit'
-                      ? 'bg-red-50 border-red-500 text-red-700'
-                      : m === 'Split'
-                      ? 'bg-sky-50 border-sky-600 text-sky-700'
-                      : 'bg-emerald-50 border-emerald-600 text-emerald-700'
-                    : 'bg-white border-slate-200 text-slate-600'
-                }`}
-              >
-                {m === 'Bank Transfer' ? 'Transfer' : m}
-              </button>
-            ))}
+            {(['Cash', 'Bank Transfer', 'POS', 'Split', 'Credit'] as PaymentMethod[]).map((m) => {
+              const splitLocked = m === 'Split' && !canPosPro;
+              return (
+                <button
+                  key={m}
+                  type="button"
+                  onClick={() => {
+                    if (splitLocked) {
+                      onRequireUpgrade('pos_pro');
+                      return;
+                    }
+                    setPaymentMethod(m);
+                  }}
+                  className={`inline-flex items-center justify-center gap-1 py-2 px-1 rounded-lg text-[11px] font-semibold border ${
+                    paymentMethod === m
+                      ? m === 'Credit'
+                        ? 'bg-red-50 border-red-500 text-red-700'
+                        : m === 'Split'
+                        ? 'bg-sky-50 border-sky-600 text-sky-700'
+                        : 'bg-emerald-50 border-emerald-600 text-emerald-700'
+                      : 'bg-white border-slate-200 text-slate-600'
+                  }`}
+                >
+                  {splitLocked && <Lock className="w-2.5 h-2.5 text-amber-600" />}
+                  {m === 'Bank Transfer' ? 'Transfer' : m}
+                </button>
+              );
+            })}
           </div>
         </div>
 
@@ -2437,38 +2728,94 @@ function SalesTab({
               placeholder="Deposit paid now (₦, optional)"
               className="w-full px-2.5 py-2 text-xs bg-white border border-red-200 rounded-lg"
             />
+            {(() => {
+              const selected = customers.find((c) => c.id === customerId);
+              const limit = Number(selected?.creditLimit || 0);
+              if (!selected || limit <= 0) return null;
+              const projected = selected.balanceOwed + Math.max(0, cartTotal - (Number(depositPaid || 0) || 0));
+              if (projected <= limit) return null;
+              return (
+                <div className="px-2.5 py-2 rounded-lg bg-amber-100 border border-amber-300 text-[11px] font-bold text-amber-900 flex items-center gap-1.5">
+                  <AlertTriangle className="w-3.5 h-3.5 shrink-0" />
+                  <span>
+                    Exceeds credit limit ({formatNaira(limit)}). New balance: {formatNaira(projected)}.
+                  </span>
+                </div>
+              );
+            })()}
           </div>
         )}
 
         {paymentMethod !== 'Credit' && (
-          <div className="grid grid-cols-2 gap-2">
-            <input
-              value={customerName}
-              onChange={(e) => setCustomerName(e.target.value)}
-              placeholder="Customer (optional)"
-              className="px-2.5 py-2 text-xs border border-slate-200 rounded-lg"
-            />
-            <input
-              value={customerPhone}
-              onChange={(e) => setCustomerPhone(e.target.value)}
-              placeholder="WhatsApp # (optional)"
-              className="px-2.5 py-2 text-xs border border-slate-200 rounded-lg"
-            />
+          <div className="space-y-2">
+            {customers.length > 0 && (
+              <select
+                value={customerId}
+                onChange={(e) => {
+                  const id = e.target.value;
+                  setCustomerId(id);
+                  const found = customers.find((c) => c.id === id);
+                  if (found) {
+                    setCustomerName(found.name);
+                    setCustomerPhone(found.phone);
+                  } else {
+                    setCustomerName('');
+                    setCustomerPhone('');
+                  }
+                }}
+                className="w-full px-2.5 py-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-700"
+              >
+                <option value="">Walk-in Customer (or select saved)</option>
+                {customers.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name} {c.phone ? `• ${c.phone}` : ''}
+                  </option>
+                ))}
+              </select>
+            )}
+            <div className="grid grid-cols-2 gap-2">
+              <input
+                value={customerName}
+                onChange={(e) => {
+                  setCustomerId('');
+                  setCustomerName(e.target.value);
+                }}
+                placeholder="Customer (optional)"
+                className="px-2.5 py-2 text-xs border border-slate-200 rounded-lg"
+              />
+              <input
+                value={customerPhone}
+                onChange={(e) => setCustomerPhone(e.target.value)}
+                placeholder="WhatsApp # (optional)"
+                className="px-2.5 py-2 text-xs border border-slate-200 rounded-lg"
+              />
+            </div>
           </div>
         )}
 
         <div className="space-y-1.5">
           <div className="flex items-center justify-between gap-2 text-xs text-slate-600">
             <span>Discount (₦)</span>
-            <input
-              type="number"
-              min="0"
-              max={cartSubtotal}
-              value={discountInput}
-              onChange={(e) => setDiscountInput(e.target.value)}
-              placeholder="0"
-              className="w-24 px-2 py-1 text-xs font-bold text-right border border-slate-200 rounded-lg tabular-nums"
-            />
+            {canPosPro ? (
+              <input
+                type="number"
+                min="0"
+                max={cartSubtotal}
+                value={discountInput}
+                onChange={(e) => setDiscountInput(e.target.value)}
+                placeholder="0"
+                className="w-24 px-2 py-1 text-xs font-bold text-right border border-slate-200 rounded-lg tabular-nums"
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => onRequireUpgrade('pos_pro')}
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 text-[11px] font-bold text-slate-700 hover:bg-slate-100"
+              >
+                <Lock className="w-3 h-3 text-amber-600" />
+                Business
+              </button>
+            )}
           </div>
           {appliedDiscount > 0 && (
             <div className="flex items-center justify-between text-[11px] text-slate-500">
@@ -2543,11 +2890,17 @@ function SalesTab({
               <button
                 type="button"
                 disabled={photoSearching}
-                onClick={() => photoInputRef.current?.click()}
+                onClick={() => {
+                  if (!canPhotoLookup) {
+                    onRequireUpgrade('photo_lookup');
+                    return;
+                  }
+                  photoInputRef.current?.click();
+                }}
                 className="inline-flex items-center gap-1.5 px-3.5 py-3 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold hover:bg-slate-50 shrink-0 disabled:opacity-50"
-                title="Match product by photo"
+                title={canPhotoLookup ? 'Match product by photo' : 'Photo Lookup (Premium)'}
               >
-                <Camera className="w-5 h-5" />
+                {canPhotoLookup ? <Camera className="w-5 h-5" /> : <Lock className="w-4 h-4 text-amber-600" />}
                 <span className="hidden sm:inline">{photoSearching ? 'Matching…' : 'Photo'}</span>
               </button>
               <button
@@ -2665,7 +3018,7 @@ function SalesTab({
                   onClick={handleHoldCart}
                   className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-[11px] font-bold hover:bg-amber-100"
                 >
-                  <PauseCircle className="w-3.5 h-3.5" />
+                  {canPosPro ? <PauseCircle className="w-3.5 h-3.5" /> : <Lock className="w-3 h-3 text-amber-700" />}
                   Hold
                 </button>
               )}
@@ -2703,7 +3056,7 @@ function SalesTab({
                         onClick={handleHoldCart}
                         className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 text-xs font-bold hover:bg-amber-100"
                       >
-                        <PauseCircle className="w-3.5 h-3.5" />
+                        {canPosPro ? <PauseCircle className="w-3.5 h-3.5" /> : <Lock className="w-3 h-3 text-amber-700" />}
                         Hold
                       </button>
                     )}
@@ -2775,15 +3128,26 @@ function SalesTab({
                           <p className="text-[10px] text-red-600">Due: {formatNaira(s.balanceDue)}</p>
                         )}
                       </div>
-                      <a
-                        href={waUrl}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="p-2 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
-                        title="Share receipt on WhatsApp"
-                      >
-                        <MessageCircle className="w-4 h-4" />
-                      </a>
+                      {canWhatsappShare ? (
+                        <a
+                          href={waUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="p-2 rounded-lg bg-emerald-50 text-emerald-700 hover:bg-emerald-100"
+                          title="Share receipt on WhatsApp"
+                        >
+                          <MessageCircle className="w-4 h-4" />
+                        </a>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => onRequireUpgrade('whatsapp_share')}
+                          className="p-2 rounded-lg bg-slate-100 text-slate-600 hover:bg-slate-200"
+                          title="WhatsApp receipt sharing (Starter)"
+                        >
+                          <Lock className="w-4 h-4 text-amber-600" />
+                        </button>
+                      )}
                       <button
                         type="button"
                         onClick={() => onViewReceipt(s)}
@@ -2794,11 +3158,11 @@ function SalesTab({
                       {!isVoided && (
                         <button
                           type="button"
-                          onClick={() => onVoidSale(s)}
+                          onClick={() => (canVoidSale ? onVoidSale(s) : onRequireUpgrade('void_sale'))}
                           className="p-2 rounded-lg border border-red-200 bg-red-50 text-red-600 hover:bg-red-100"
-                          title="Refund / Void sale and restore stock"
+                          title={canVoidSale ? 'Refund / Void sale and restore stock' : 'Void sale (Business)'}
                         >
-                          <RotateCcw className="w-4 h-4" />
+                          {canVoidSale ? <RotateCcw className="w-4 h-4" /> : <Lock className="w-4 h-4" />}
                         </button>
                       )}
                     </div>

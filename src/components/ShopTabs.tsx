@@ -26,7 +26,9 @@ import {
   Lock,
   TrendingUp,
   PackageX,
-  Landmark
+  Landmark,
+  ClipboardCheck,
+  DatabaseBackup
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -47,7 +49,6 @@ import {
   type BusinessType,
   type Expense,
   type ExpenseCategory,
-  type PlanType,
   type Product,
   type RepaymentMethod,
   type Sale,
@@ -60,17 +61,23 @@ import {
 import {
   bulkImportProducts,
   deleteExpense,
+  fetchAllWorkspaceForBackup,
   hashPrivacyPin,
   recordSupplierPayment,
   recordSupplierPurchase,
+  restoreBackupToCloud,
   saveExpense,
   saveSupplier,
-  updateBusiness
+  updateBusiness,
+  type ShopBackupFile
 } from '../lib/store';
 import { formatNaira, formatStockDisplay } from '../lib/whatsapp';
 import { extractFirebaseErrorMessage } from '../lib/firebase';
+import { getEffectivePlan, hasPlanAccess, type FeatureGateKey } from '../lib/plans';
 import { PWAInstallButton, CheckUpdatesButton } from './PWAInstall';
 import { PinUnlockGate } from './PrivacyPinModal';
+import FaqSection from './FaqSection';
+import OpayBillingCard from './OpayBillingCard';
 
 const EXPENSE_COLORS = ['#16A34A', '#0EA5E9', '#D97706', '#DC2626', '#6366F1', '#0D9488', '#64748B'];
 
@@ -78,15 +85,23 @@ const EXPENSE_COLORS = ['#16A34A', '#0EA5E9', '#D97706', '#DC2626', '#6366F1', '
 export function InventoryTab({
   products,
   stockMovements,
+  canStockCount = true,
+  canWhatsappRestock = true,
+  onRequireUpgrade,
   onAdjustProduct,
   onOpenQuickAdjust,
-  onOpenRestockOrder
+  onOpenRestockOrder,
+  onOpenStockCount
 }: {
   products: Product[];
   stockMovements: StockMovement[];
+  canStockCount?: boolean;
+  canWhatsappRestock?: boolean;
+  onRequireUpgrade?: (gate: FeatureGateKey) => void;
   onAdjustProduct: (product: Product) => void;
   onOpenQuickAdjust: () => void;
   onOpenRestockOrder?: () => void;
+  onOpenStockCount?: () => void;
 }) {
   const [filterType, setFilterType] = useState('all');
   const [search, setSearch] = useState('');
@@ -112,15 +127,39 @@ export function InventoryTab({
           <h3 className="text-base font-bold text-slate-900">Inventory Control</h3>
           <p className="text-xs text-slate-500">Live stock counts, restocks, damaged items, and audit history</p>
         </div>
-        <button
-          type="button"
-          onClick={onOpenQuickAdjust}
-          disabled={products.length === 0}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50"
-        >
-          <Plus className="w-4 h-4" />
-          Adjust / Restock
-        </button>
+        <div className="flex flex-wrap gap-2">
+          {onOpenStockCount && (
+            <button
+              type="button"
+              onClick={() => {
+                if (!canStockCount) {
+                  onRequireUpgrade?.('stock_count');
+                  return;
+                }
+                onOpenStockCount();
+              }}
+              disabled={canStockCount && products.length === 0}
+              className={`inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl text-sm font-semibold disabled:opacity-50 ${
+                canStockCount
+                  ? 'bg-slate-900 text-white hover:bg-slate-800'
+                  : 'border border-slate-300 bg-white text-slate-700 hover:bg-slate-50'
+              }`}
+            >
+              {canStockCount ? <ClipboardCheck className="w-4 h-4" /> : <Lock className="w-3.5 h-3.5 text-amber-600" />}
+              Stock Count
+              {!canStockCount && <span className="text-[10px] text-amber-700 font-bold">(Business)</span>}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={onOpenQuickAdjust}
+            disabled={products.length === 0}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50"
+          >
+            <Plus className="w-4 h-4" />
+            Adjust / Restock
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
@@ -157,11 +196,26 @@ export function InventoryTab({
             {onOpenRestockOrder && (
               <button
                 type="button"
-                onClick={onOpenRestockOrder}
-                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700"
+                onClick={() => {
+                  if (!canWhatsappRestock) {
+                    onRequireUpgrade?.('whatsapp_share');
+                    return;
+                  }
+                  onOpenRestockOrder();
+                }}
+                className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-bold ${
+                  canWhatsappRestock
+                    ? 'bg-emerald-600 text-white hover:bg-emerald-700'
+                    : 'bg-white border border-amber-300 text-amber-900 hover:bg-amber-100'
+                }`}
               >
-                <ClipboardList className="w-3.5 h-3.5" />
+                {canWhatsappRestock ? (
+                  <ClipboardList className="w-3.5 h-3.5" />
+                ) : (
+                  <Lock className="w-3.5 h-3.5 text-amber-600" />
+                )}
                 Send WhatsApp Order List
+                {!canWhatsappRestock && <span className="text-[10px]">(Starter)</span>}
               </button>
             )}
           </div>
@@ -1449,8 +1503,9 @@ export function AiAdvisorTab({
           extractProducts: extractMode
         })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Document analysis failed');
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || 'Document analysis failed');
+      if (!data) throw new Error('Unexpected response from document analyzer.');
       if (extractMode && Array.isArray(data.extractedProducts)) {
         setExtractedProducts(data.extractedProducts);
         setDocResult(
@@ -1494,14 +1549,16 @@ export function AiAdvisorTab({
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ topic: researchQuery })
       });
-      const data = await res.json();
-      if (!res.ok) throw new Error(data.error || 'Unable to start research');
-      const id = data.interactionId;
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data?.error || 'Unable to start research');
+      const id = data?.interactionId;
+      if (!id) throw new Error('Could not obtain research job ID.');
       for (let i = 0; i < 40; i++) {
         await new Promise((r) => setTimeout(r, 3000));
-        const pollRes = await fetch(`/api/gemini/deep-research/${id}`);
-        const pollData = await pollRes.json();
-        if (!pollRes.ok) throw new Error(pollData.error || 'Research failed');
+        const pollRes = await fetch(`/api/gemini/deep-research/${encodeURIComponent(id)}`);
+        const pollData = await pollRes.json().catch(() => null);
+        if (!pollRes.ok) throw new Error(pollData?.error || 'Research failed');
+        if (!pollData) continue;
         if (pollData.status === 'failed') {
           throw new Error(pollData.error?.message || 'Research agent failed');
         }
@@ -1649,18 +1706,26 @@ export function AiAdvisorTab({
             <div>{researchReport}</div>
             {citations.length > 0 && (
               <div className="pt-2 border-t border-slate-200 flex flex-wrap gap-2">
-                {citations.map((c: any, idx: number) => (
-                  <a
-                    key={idx}
-                    href={c.url || c}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:underline"
-                  >
-                    <ExternalLink className="w-3 h-3" />
-                    {c.title || `Source ${idx + 1}`}
-                  </a>
-                ))}
+                {citations
+                  .filter((c: any) => {
+                    const rawUrl = typeof c === 'string' ? c : c?.url;
+                    return (
+                      typeof rawUrl === 'string' &&
+                      (rawUrl.startsWith('https://') || rawUrl.startsWith('http://'))
+                    );
+                  })
+                  .map((c: any, idx: number) => (
+                    <a
+                      key={idx}
+                      href={typeof c === 'string' ? c : c.url}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:underline"
+                    >
+                      <ExternalLink className="w-3 h-3" />
+                      {c?.title || `Source ${idx + 1}`}
+                    </a>
+                  ))}
               </div>
             )}
           </div>
@@ -1677,6 +1742,8 @@ export function SettingsTab({
   onUnlocked,
   onLockNow,
   onProfileUpdated,
+  onDataRestored,
+  onRequireUpgrade,
   showToast
 }: {
   business: Business;
@@ -1684,22 +1751,107 @@ export function SettingsTab({
   onUnlocked?: () => void;
   onLockNow?: () => void;
   onProfileUpdated: (next: Business) => void;
+  onDataRestored?: () => Promise<void>;
+  onRequireUpgrade?: (gate: FeatureGateKey) => void;
   showToast: (msg: string, type?: 'success' | 'error') => void;
 }) {
+  const effectivePlan = getEffectivePlan(business);
+  const canPrivacyPin = hasPlanAccess(effectivePlan, 'business');
+  const canJsonBackup = hasPlanAccess(effectivePlan, 'business');
+  const canReceiptFooter = hasPlanAccess(effectivePlan, 'premium');
+
   const [ownerName, setOwnerName] = useState(business.ownerName);
   const [name, setName] = useState(business.name);
   const [businessType, setBusinessType] = useState<BusinessType>(business.businessType);
   const [phone, setPhone] = useState(business.phone);
   const [address, setAddress] = useState(business.address);
-  const [plan, setPlan] = useState<PlanType>(business.plan);
   const [bankName, setBankName] = useState(business.bankName || '');
   const [accountNumber, setAccountNumber] = useState(business.accountNumber || '');
   const [accountName, setAccountName] = useState(business.accountName || '');
+  const [receiptFooter, setReceiptFooter] = useState(business.receiptFooter || '');
   const [saving, setSaving] = useState(false);
 
   const [newPin, setNewPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
   const [pinBusy, setPinBusy] = useState(false);
+
+  const [exportingBackup, setExportingBackup] = useState(false);
+  const [pendingBackup, setPendingBackup] = useState<ShopBackupFile | null>(null);
+  const [restoringBackup, setRestoringBackup] = useState(false);
+
+  const handleExportBackup = async () => {
+    setExportingBackup(true);
+    try {
+      const payload = await fetchAllWorkspaceForBackup(business);
+      const blob = new Blob([JSON.stringify(payload, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      const dateStr = new Date().toISOString().slice(0, 10);
+      a.download = `stockpilot-backup-${dateStr}.json`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      showToast('Full shop backup downloaded!', 'success');
+    } catch (err) {
+      showToast(extractFirebaseErrorMessage(err), 'error');
+    } finally {
+      setExportingBackup(false);
+    }
+  };
+
+  const handleSelectBackupFile = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      try {
+        const parsed = JSON.parse(String(reader.result || '')) as ShopBackupFile;
+        if (!parsed || parsed.app !== 'StockPilot' || !parsed.data || typeof parsed.data !== 'object') {
+          showToast('That file is not a valid StockPilot JSON backup.', 'error');
+          return;
+        }
+        setPendingBackup(parsed);
+      } catch {
+        showToast('Could not read JSON backup file.', 'error');
+      }
+    };
+    reader.readAsText(file);
+  };
+
+  const handleConfirmRestore = async () => {
+    if (!pendingBackup) return;
+    setRestoringBackup(true);
+    try {
+      const counts = await restoreBackupToCloud(business.id, pendingBackup);
+      setPendingBackup(null);
+      if (pendingBackup.business) {
+        onProfileUpdated({
+          ...business,
+          ...(pendingBackup.business.name ? { name: pendingBackup.business.name } : {}),
+          ...(pendingBackup.business.ownerName ? { ownerName: pendingBackup.business.ownerName } : {}),
+          ...(pendingBackup.business.businessType ? { businessType: pendingBackup.business.businessType } : {}),
+          ...(pendingBackup.business.phone !== undefined ? { phone: pendingBackup.business.phone } : {}),
+          ...(pendingBackup.business.address !== undefined ? { address: pendingBackup.business.address } : {}),
+          ...(pendingBackup.business.bankName !== undefined ? { bankName: pendingBackup.business.bankName } : {}),
+          ...(pendingBackup.business.accountNumber !== undefined ? { accountNumber: pendingBackup.business.accountNumber } : {}),
+          ...(pendingBackup.business.accountName !== undefined ? { accountName: pendingBackup.business.accountName } : {}),
+          ...(pendingBackup.business.receiptFooter !== undefined ? { receiptFooter: pendingBackup.business.receiptFooter } : {})
+        });
+      }
+      await onDataRestored?.();
+      showToast(
+        `Restored ${counts.products} products, ${counts.customers} customers, ${counts.sales} new sales!`,
+        'success'
+      );
+    } catch (err) {
+      showToast(extractFirebaseErrorMessage(err), 'error');
+    } finally {
+      setRestoringBackup(false);
+    }
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -1711,14 +1863,14 @@ export function SettingsTab({
         businessType,
         phone,
         address,
-        plan,
         bankName,
         accountNumber,
-        accountName
+        accountName,
+        receiptFooter: canReceiptFooter ? receiptFooter : business.receiptFooter || ''
       };
       await updateBusiness(business.id, updates);
       onProfileUpdated({ ...business, ...updates });
-      showToast('Shop profile & bank details saved to cloud', 'success');
+      showToast('Shop profile & bank details saved', 'success');
     } catch (err) {
       showToast(extractFirebaseErrorMessage(err), 'error');
     } finally {
@@ -1845,29 +1997,44 @@ export function SettingsTab({
           </div>
 
           <div>
-            <label className="block text-xs font-semibold text-slate-700 mb-2">Workspace Plan</label>
-            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
-              {([
-                { id: 'free', label: 'Free', price: '₦0/mo' },
-                { id: 'starter', label: 'Starter', price: '₦2,000/mo' },
-                { id: 'business', label: 'Business', price: '₦5,000/mo' },
-                { id: 'premium', label: 'Premium', price: '₦10,000/mo' }
-              ] as const).map((p) => (
-                <button
-                  key={p.id}
-                  type="button"
-                  onClick={() => setPlan(p.id)}
-                  className={`p-3 rounded-xl border text-left transition-all ${
-                    plan === p.id
-                      ? 'border-emerald-600 bg-emerald-50 ring-1 ring-emerald-600'
-                      : 'border-slate-200 hover:bg-slate-50'
-                  }`}
-                >
-                  <p className="text-xs font-bold text-slate-900">{p.label}</p>
-                  <p className="text-[11px] text-slate-500 mt-0.5">{p.price}</p>
-                </button>
-              ))}
+            <div className="flex items-center justify-between gap-2 mb-1">
+              <label className="block text-xs font-semibold text-slate-700">
+                Custom Receipt Footer / Thank-You Note
+              </label>
+              {!canReceiptFooter && (
+                <span className="text-[10px] font-bold text-amber-700">Premium Feature</span>
+              )}
             </div>
+            {canReceiptFooter ? (
+              <>
+                <textarea
+                  rows={2}
+                  maxLength={240}
+                  value={receiptFooter}
+                  onChange={(e) => setReceiptFooter(e.target.value)}
+                  placeholder="e.g. Thank you for patronizing us! Goods sold in good condition are not returnable."
+                  className="w-full px-3 py-2 text-xs border border-slate-300 rounded-xl resize-none"
+                />
+                <p className="text-[11px] text-slate-400 mt-0.5">
+                  Printed at the bottom of receipts and included on WhatsApp receipt messages.
+                </p>
+              </>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onRequireUpgrade?.('custom_receipt_footer')}
+                className="w-full p-3 rounded-xl border border-dashed border-slate-300 bg-slate-50 flex items-center justify-between gap-2 text-left hover:bg-slate-100"
+              >
+                <div className="min-w-0">
+                  <p className="text-xs font-bold text-slate-800">Add a custom receipt thank-you &amp; return policy</p>
+                  <p className="text-[11px] text-slate-500">Available on Premium (₦10,000/month)</p>
+                </div>
+                <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-white border border-slate-300 text-[11px] font-bold text-slate-700 shrink-0">
+                  <Lock className="w-3 h-3 text-amber-600" />
+                  Unlock
+                </span>
+              </button>
+            )}
           </div>
 
           <button
@@ -1881,6 +2048,9 @@ export function SettingsTab({
         </form>
       </div>
 
+      {/* OPay Direct Transfer Subscription Billing */}
+      <OpayBillingCard business={business} showToast={showToast} />
+
       {/* Owner Privacy PIN Lock */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
         <div className="flex items-center justify-between gap-2">
@@ -1889,7 +2059,9 @@ export function SettingsTab({
               <Lock className="w-4 h-4" />
             </div>
             <div>
-              <h3 className="text-sm font-bold text-slate-900">Owner Privacy PIN (Optional)</h3>
+              <h3 className="text-sm font-bold text-slate-900">
+                Owner Privacy PIN {!canPrivacyPin && <span className="text-[11px] font-bold text-amber-700">• Business</span>}
+              </h3>
               <p className="text-xs text-slate-500">
                 {business.privacyPinHash
                   ? 'Active — hides cost prices, profits, reports & settings when locked'
@@ -1908,43 +2080,156 @@ export function SettingsTab({
           )}
         </div>
 
-        <form onSubmit={handleSavePin} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
-          <input
-            type="password"
-            inputMode="numeric"
-            maxLength={4}
-            value={newPin}
-            onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-            placeholder={business.privacyPinHash ? 'New 4-digit PIN' : 'Set 4-digit PIN'}
-            className="px-3 py-2 text-xs border border-slate-300 rounded-xl tracking-widest font-bold"
-          />
-          <input
-            type="password"
-            inputMode="numeric"
-            maxLength={4}
-            value={confirmPin}
-            onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
-            placeholder="Confirm PIN"
-            className="px-3 py-2 text-xs border border-slate-300 rounded-xl tracking-widest font-bold"
-          />
-          <button
-            type="submit"
-            disabled={pinBusy || newPin.length !== 4 || newPin !== confirmPin}
-            className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-50"
-          >
-            {pinBusy ? 'Saving…' : business.privacyPinHash ? 'Update PIN' : 'Enable PIN'}
-          </button>
-        </form>
+        {canPrivacyPin ? (
+          <>
+            <form onSubmit={handleSavePin} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                value={newPin}
+                onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder={business.privacyPinHash ? 'New 4-digit PIN' : 'Set 4-digit PIN'}
+                className="px-3 py-2 text-xs border border-slate-300 rounded-xl tracking-widest font-bold"
+              />
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                value={confirmPin}
+                onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder="Confirm PIN"
+                className="px-3 py-2 text-xs border border-slate-300 rounded-xl tracking-widest font-bold"
+              />
+              <button
+                type="submit"
+                disabled={pinBusy || newPin.length !== 4 || newPin !== confirmPin}
+                className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {pinBusy ? 'Saving…' : business.privacyPinHash ? 'Update PIN' : 'Enable PIN'}
+              </button>
+            </form>
 
-        {business.privacyPinHash && (
+            {business.privacyPinHash && (
+              <button
+                type="button"
+                disabled={pinBusy}
+                onClick={handleDisablePin}
+                className="text-xs font-semibold text-red-600 hover:underline"
+              >
+                Turn off PIN lock
+              </button>
+            )}
+          </>
+        ) : (
+          <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-slate-50 border border-slate-200">
+            <span className="text-xs text-slate-600">
+              Upgrade to Business (₦5,000/mo) to lock cost prices and profits behind your 4-digit PIN.
+            </span>
+            <div className="flex items-center gap-2">
+              {business.privacyPinHash && (
+                <button
+                  type="button"
+                  disabled={pinBusy}
+                  onClick={handleDisablePin}
+                  className="text-xs font-semibold text-red-600 hover:underline"
+                >
+                  Turn off PIN
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() => onRequireUpgrade?.('privacy_pin')}
+                className="inline-flex items-center gap-1 px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold hover:bg-slate-800"
+              >
+                <Lock className="w-3 h-3" />
+                Unlock PIN Lock
+              </button>
+            </div>
+          </div>
+        )}
+      </div>
+
+      {/* Full Shop Backup & Restore (JSON) */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+            <DatabaseBackup className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">
+              Full Shop Backup &amp; Restore {!canJsonBackup && <span className="text-[11px] font-bold text-amber-700">• Business</span>}
+            </h3>
+            <p className="text-xs text-slate-500">
+              Download all products, sales, customers, suppliers, and expenses as one JSON file, or restore anytime.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap gap-2.5">
           <button
             type="button"
-            disabled={pinBusy}
-            onClick={handleDisablePin}
-            className="text-xs font-semibold text-red-600 hover:underline"
+            disabled={exportingBackup}
+            onClick={() => {
+              if (!canJsonBackup) {
+                onRequireUpgrade?.('json_backup');
+                return;
+              }
+              void handleExportBackup();
+            }}
+            className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 disabled:opacity-50"
           >
-            Turn off PIN lock
+            {canJsonBackup ? <Download className="w-4 h-4" /> : <Lock className="w-3.5 h-3.5" />}
+            {exportingBackup ? 'Preparing Backup…' : 'Export Full Backup (.json)'}
           </button>
+          {canJsonBackup ? (
+            <label className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-800 text-xs font-bold hover:bg-slate-50 cursor-pointer">
+              <Upload className="w-4 h-4" />
+              Restore from Backup (.json)
+              <input type="file" accept=".json,application/json" className="hidden" onChange={handleSelectBackupFile} />
+            </label>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onRequireUpgrade?.('json_backup')}
+              className="inline-flex items-center gap-2 px-4 py-2.5 rounded-xl border border-slate-300 bg-white text-slate-700 text-xs font-bold hover:bg-slate-50"
+            >
+              <Lock className="w-3.5 h-3.5 text-amber-600" />
+              Restore from Backup (.json)
+            </button>
+          )}
+        </div>
+
+        {pendingBackup && (
+          <div className="p-4 rounded-xl bg-amber-50 border border-amber-200 space-y-3">
+            <div>
+              <p className="text-xs font-bold text-amber-900">
+                Ready to restore backup from{' '}
+                {pendingBackup.exportedAt ? new Date(pendingBackup.exportedAt).toLocaleString('en-NG') : 'file'}
+              </p>
+              <p className="text-[11px] text-amber-800 mt-1">
+                {pendingBackup.data.products?.length || 0} products • {pendingBackup.data.sales?.length || 0} sales •{' '}
+                {pendingBackup.data.customers?.length || 0} customers • {pendingBackup.data.suppliers?.length || 0} suppliers •{' '}
+                {pendingBackup.data.expenses?.length || 0} expenses. Existing records are safely merged without deleting history.
+              </p>
+            </div>
+            <div className="flex gap-2">
+              <button
+                type="button"
+                onClick={() => setPendingBackup(null)}
+                className="flex-1 py-2 rounded-lg border border-amber-300 bg-white text-xs font-semibold text-slate-700"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={restoringBackup}
+                onClick={handleConfirmRestore}
+                className="flex-1 py-2 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-50"
+              >
+                {restoringBackup ? 'Restoring…' : 'Confirm Restore'}
+              </button>
+            </div>
+          </div>
         )}
       </div>
 
@@ -1960,6 +2245,8 @@ export function SettingsTab({
           <CheckUpdatesButton />
         </div>
       </div>
+
+      <FaqSection compact />
     </div>
   );
 }

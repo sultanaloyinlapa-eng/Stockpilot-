@@ -101,7 +101,7 @@ export function buildReceiptMessage(business: Business, sale: Sale, items: SaleI
   }
 
   lines.push('');
-  lines.push('Thank you for your patronage!');
+  lines.push((business.receiptFooter || '').trim() || 'Thank you for your patronage!');
   return lines.join('\n');
 }
 
@@ -184,19 +184,24 @@ export interface DailyClosingSummary {
   salesCount: number;
   revenue: number;
   discounts: number;
+  openingFloat: number;
   cashTotal: number;
   transferTotal: number;
   posTotal: number;
   creditBalance: number;
   expenses: number;
   estimatedDrawerCash: number;
+  actualCashCounted?: number | null;
   grossProfit: number;
   netProfit: number;
   debtCollectedToday: number;
+  debtCashToday: number;
   lowStockCount: number;
 }
 
 export function buildDailyClosingMessage(business: Business, s: DailyClosingSummary): string {
+  const hasActual = typeof s.actualCashCounted === 'number' && Number.isFinite(s.actualCashCounted);
+  const variance = hasActual ? (s.actualCashCounted as number) - s.estimatedDrawerCash : 0;
   return [
     `*End-of-Day Closing Report — ${business.name}*`,
     `Date: ${s.dateLabel}`,
@@ -212,8 +217,15 @@ export function buildDailyClosingMessage(business: Business, s: DailyClosingSumm
     `• New Credit Issued: ${formatNaira(s.creditBalance)}`,
     s.debtCollectedToday > 0 ? `• Debt Repayments Collected: ${formatNaira(s.debtCollectedToday)}` : '',
     '',
-    `Expenses Today: -${formatNaira(s.expenses)}`,
+    '*Cash Drawer Reconciliation:*',
+    `• Opening Cash Float: ${formatNaira(s.openingFloat)}`,
+    `• Cash In (Sales + Cash Debt): +${formatNaira(s.cashTotal + s.debtCashToday)}`,
+    `• Expenses Today: -${formatNaira(s.expenses)}`,
     `*Expected Cash in Drawer: ${formatNaira(s.estimatedDrawerCash)}*`,
+    hasActual ? `Actual Cash Counted: ${formatNaira(s.actualCashCounted as number)}` : '',
+    hasActual
+      ? `Drawer Variance: ${variance === 0 ? 'Balanced (₦0)' : variance > 0 ? `Over +${formatNaira(variance)}` : `Short -${formatNaira(Math.abs(variance))}`}`
+      : '',
     '------------------------------',
     `Gross Profit: ${formatNaira(s.grossProfit)}`,
     `*Net Profit Today: ${formatNaira(s.netProfit)}*`,

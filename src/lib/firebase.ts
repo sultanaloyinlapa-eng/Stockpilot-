@@ -22,6 +22,7 @@ try {
   dbInstance = initializeFirestore(
     app,
     {
+      experimentalAutoDetectLongPolling: true,
       localCache: persistentLocalCache({
         tabManager: persistentMultipleTabManager()
       })
@@ -124,6 +125,9 @@ export function extractFirebaseErrorMessage(error: unknown): string {
   if (raw.includes('Quota exceeded')) {
     return 'Daily database quota reached. Please try again after midnight Pacific.';
   }
+  if (raw.includes('unavailable') || raw.includes('client is offline')) {
+    return 'Could not reach the cloud database right now. Your device may be offline or on a weak connection — please try again when connected.';
+  }
   return raw || 'An unexpected error occurred.';
 }
 
@@ -136,5 +140,3 @@ export async function signOutUser(): Promise<void> {
   await signOut(auth);
 }
 
-// Fire startup connectivity check immediately
-testConnection();

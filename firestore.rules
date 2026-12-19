@@ -41,6 +41,13 @@ service cloud.firestore {
       return isVerified() && request.auth.uid == businessId;
     }
 
+    function isAdmin() {
+      return isVerified() && (
+        request.auth.token.email == 'sultanaloyinlapa@gmail.com'
+        || exists(/databases/$(database)/documents/admins/$(request.auth.uid))
+      );
+    }
+
     function isValidNumber(n) {
       return n is number && n >= 0 && n <= 100000000000;
     }
@@ -48,8 +55,8 @@ service cloud.firestore {
     // --- Validation Blueprints (Anti-Update-Gap) ---
     function isValidBusiness(data, businessId) {
       return data.keys().hasAll(['ownerId', 'ownerName', 'ownerEmail', 'name', 'businessType', 'phone', 'address', 'plan', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'ownerName', 'ownerEmail', 'name', 'businessType', 'phone', 'address', 'plan', 'bankName', 'accountNumber', 'accountName', 'privacyPinHash', 'createdAt', 'updatedAt'])
-        && data.ownerId is string && data.ownerId == request.auth.uid && data.ownerId == businessId
+        && data.keys().hasOnly(['ownerId', 'ownerName', 'ownerEmail', 'name', 'businessType', 'phone', 'address', 'plan', 'planExpiresAt', 'bankName', 'accountNumber', 'accountName', 'privacyPinHash', 'receiptFooter', 'openingCashFloat', 'openingCashFloatDate', 'createdAt', 'updatedAt'])
+        && data.ownerId is string && data.ownerId == businessId
         && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
         && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 200
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
@@ -57,10 +64,37 @@ service cloud.firestore {
         && data.phone is string && data.phone.size() <= 32
         && data.address is string && data.address.size() <= 240
         && data.plan in ['free', 'starter', 'business', 'premium']
+        && (!('planExpiresAt' in data) || (data.planExpiresAt is string && data.planExpiresAt.size() <= 40))
         && (!('bankName' in data) || (data.bankName is string && data.bankName.size() <= 80))
         && (!('accountNumber' in data) || (data.accountNumber is string && data.accountNumber.size() <= 24))
         && (!('accountName' in data) || (data.accountName is string && data.accountName.size() <= 120))
         && (!('privacyPinHash' in data) || (data.privacyPinHash is string && data.privacyPinHash.size() <= 128))
+        && (!('receiptFooter' in data) || (data.receiptFooter is string && data.receiptFooter.size() <= 240))
+        && (!('openingCashFloat' in data) || isValidNumber(data.openingCashFloat))
+        && (!('openingCashFloatDate' in data) || (data.openingCashFloatDate is string && (data.openingCashFloatDate.size() == 0 || isDateString(data.openingCashFloatDate))))
+        && data.createdAt is timestamp
+        && data.updatedAt is timestamp;
+    }
+
+    function isValidUpgradeRequest(data) {
+      return data.keys().hasAll(['ownerId', 'businessId', 'ownerEmail', 'ownerName', 'shopName', 'requestedPlan', 'amountNaira', 'senderName', 'transferNote', 'status', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'businessId', 'ownerEmail', 'ownerName', 'shopName', 'requestedPlan', 'amountNaira', 'senderName', 'transferNote', 'status', 'adminNote', 'reviewedAt', 'createdAt', 'updatedAt'])
+        && isValidId(data.ownerId)
+        && data.businessId == data.ownerId
+        && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 200
+        && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
+        && data.shopName is string && data.shopName.size() >= 1 && data.shopName.size() <= 120
+        && data.requestedPlan in ['starter', 'business', 'premium']
+        && (
+          (data.requestedPlan == 'starter' && data.amountNaira == 2000)
+          || (data.requestedPlan == 'business' && data.amountNaira == 5000)
+          || (data.requestedPlan == 'premium' && data.amountNaira == 10000)
+        )
+        && data.senderName is string && data.senderName.size() >= 1 && data.senderName.size() <= 120
+        && data.transferNote is string && data.transferNote.size() <= 240
+        && data.status in ['pending', 'approved', 'rejected']
+        && (!('adminNote' in data) || (data.adminNote is string && data.adminNote.size() <= 240))
+        && (!('reviewedAt' in data) || (data.reviewedAt is string && data.reviewedAt.size() <= 40))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -201,7 +235,7 @@ service cloud.firestore {
 
     function isValidCustomer(data, businessId) {
       return data.keys().hasAll(['ownerId', 'businessId', 'name', 'phone', 'address', 'totalCredit', 'totalPaid', 'balanceOwed', 'notes', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'businessId', 'name', 'phone', 'address', 'totalCredit', 'totalPaid', 'balanceOwed', 'notes', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'businessId', 'name', 'phone', 'address', 'totalCredit', 'totalPaid', 'balanceOwed', 'creditLimit', 'notes', 'createdAt', 'updatedAt'])
         && data.ownerId is string && data.ownerId == request.auth.uid
         && data.businessId is string && data.businessId == businessId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 120
@@ -210,6 +244,7 @@ service cloud.firestore {
         && isValidNumber(data.totalCredit)
         && isValidNumber(data.totalPaid)
         && isValidNumber(data.balanceOwed)
+        && (!('creditLimit' in data) || isValidNumber(data.creditLimit))
         && data.notes is string && data.notes.size() <= 240
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
@@ -240,28 +275,64 @@ service cloud.firestore {
         && data.createdAt is timestamp;
     }
 
-    // --- Business Workspace (Single-Owner, PII Isolated, No List) ---
+    // --- Upgrade Requests (OPay Transfer Proofs: Owner Submit/Read Own, Admin Review/Update) ---
+    match /upgrade_requests/{requestId} {
+      allow get: if isValidId(requestId) && isVerified() && (existing().ownerId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isVerified() && resource.data.ownerId == request.auth.uid);
+      allow create: if isValidId(requestId)
+        && isVerified()
+        && isValidUpgradeRequest(incoming())
+        && incoming().ownerId == request.auth.uid
+        && incoming().businessId == request.auth.uid
+        && incoming().status == 'pending'
+        && !('adminNote' in incoming())
+        && !('reviewedAt' in incoming())
+        && incoming().createdAt == request.time
+        && incoming().updatedAt == request.time
+        && exists(/databases/$(database)/documents/businesses/$(request.auth.uid));
+      allow update: if isValidId(requestId)
+        && isAdmin()
+        && isValidUpgradeRequest(incoming())
+        && existing().status == 'pending'
+        && incoming().status in ['approved', 'rejected']
+        && incoming().ownerId == existing().ownerId
+        && incoming().businessId == existing().businessId
+        && incoming().requestedPlan == existing().requestedPlan
+        && incoming().amountNaira == existing().amountNaira
+        && incoming().createdAt == existing().createdAt
+        && incoming().updatedAt == request.time
+        && incoming().diff(existing()).affectedKeys().hasOnly(['status', 'adminNote', 'reviewedAt', 'updatedAt']);
+      allow delete: if false;
+    }
+
+    // --- Business Workspace (Single-Owner, Admin Plan Upgrades Only) ---
     match /businesses/{businessId} {
-      allow get: if isValidId(businessId) && isBusinessOwner(businessId);
-      allow list: if false;
+      allow get: if isValidId(businessId) && (isBusinessOwner(businessId) || isAdmin());
+      allow list: if isAdmin();
       allow create: if isValidId(businessId)
         && isBusinessOwner(businessId)
         && isValidBusiness(incoming(), businessId)
+        && incoming().plan == 'free'
+        && (!('planExpiresAt' in incoming()) || incoming().planExpiresAt == '')
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(businessId)
-        && isBusinessOwner(businessId)
         && isValidBusiness(incoming(), businessId)
         && incoming().ownerId == existing().ownerId
         && incoming().createdAt == existing().createdAt
         && incoming().updatedAt == request.time
-        && incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'name', 'businessType', 'phone', 'address', 'plan', 'bankName', 'accountNumber', 'accountName', 'privacyPinHash', 'updatedAt']);
+        && (
+          (isBusinessOwner(businessId)
+            && incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'name', 'businessType', 'phone', 'address', 'bankName', 'accountNumber', 'accountName', 'privacyPinHash', 'receiptFooter', 'openingCashFloat', 'openingCashFloatDate', 'updatedAt']))
+          || (isAdmin()
+            && incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'planExpiresAt', 'updatedAt']))
+        );
       allow delete: if false;
 
       // Products
       match /products/{productId} {
         allow get: if isValidId(businessId) && isValidId(productId) && isBusinessOwner(businessId);
-        allow list: if isBusinessOwner(businessId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isBusinessOwner(businessId);
         allow create: if isValidId(businessId) && isValidId(productId)
           && isBusinessOwner(businessId)
           && isValidProduct(incoming(), businessId)
@@ -285,7 +356,7 @@ service cloud.firestore {
       // Stock Movements (Immutable Ledger)
       match /stock_movements/{movementId} {
         allow get: if isValidId(businessId) && isValidId(movementId) && isBusinessOwner(businessId);
-        allow list: if isBusinessOwner(businessId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isBusinessOwner(businessId);
         allow create: if isValidId(businessId) && isValidId(movementId)
           && isBusinessOwner(businessId)
           && isValidStockMovement(incoming(), businessId)
@@ -298,7 +369,7 @@ service cloud.firestore {
       // Sales (Terminal Lock when status == 'voided'; allow repayment or one-way void/refund)
       match /sales/{saleId} {
         allow get: if isValidId(businessId) && isValidId(saleId) && isBusinessOwner(businessId);
-        allow list: if isBusinessOwner(businessId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isBusinessOwner(businessId);
         allow create: if isValidId(businessId) && isValidId(saleId)
           && isBusinessOwner(businessId)
           && isValidSale(incoming(), businessId)
@@ -323,7 +394,7 @@ service cloud.firestore {
       // Sale Items (Immutable Line Items)
       match /sale_items/{itemId} {
         allow get: if isValidId(businessId) && isValidId(itemId) && isBusinessOwner(businessId);
-        allow list: if isBusinessOwner(businessId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isBusinessOwner(businessId);
         allow create: if isValidId(businessId) && isValidId(itemId)
           && isBusinessOwner(businessId)
           && isValidSaleItem(incoming(), businessId)
@@ -336,7 +407,7 @@ service cloud.firestore {
       // Expenses
       match /expenses/{expenseId} {
         allow get: if isValidId(businessId) && isValidId(expenseId) && isBusinessOwner(businessId);
-        allow list: if isBusinessOwner(businessId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isBusinessOwner(businessId);
         allow create: if isValidId(businessId) && isValidId(expenseId)
           && isBusinessOwner(businessId)
           && isValidExpense(incoming(), businessId)
@@ -356,7 +427,7 @@ service cloud.firestore {
       // Suppliers
       match /suppliers/{supplierId} {
         allow get: if isValidId(businessId) && isValidId(supplierId) && isBusinessOwner(businessId);
-        allow list: if isBusinessOwner(businessId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isBusinessOwner(businessId);
         allow create: if isValidId(businessId) && isValidId(supplierId)
           && isBusinessOwner(businessId)
           && isValidSupplier(incoming(), businessId)
@@ -379,7 +450,7 @@ service cloud.firestore {
       // Supplier Purchases (Immutable Ledger)
       match /supplier_purchases/{purchaseId} {
         allow get: if isValidId(businessId) && isValidId(purchaseId) && isBusinessOwner(businessId);
-        allow list: if isBusinessOwner(businessId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isBusinessOwner(businessId);
         allow create: if isValidId(businessId) && isValidId(purchaseId)
           && isBusinessOwner(businessId)
           && isValidSupplierPurchase(incoming(), businessId)
@@ -392,7 +463,7 @@ service cloud.firestore {
       // Supplier Payments (Immutable Ledger)
       match /supplier_payments/{paymentId} {
         allow get: if isValidId(businessId) && isValidId(paymentId) && isBusinessOwner(businessId);
-        allow list: if isBusinessOwner(businessId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isBusinessOwner(businessId);
         allow create: if isValidId(businessId) && isValidId(paymentId)
           && isBusinessOwner(businessId)
           && isValidSupplierPayment(incoming(), businessId)
@@ -405,7 +476,7 @@ service cloud.firestore {
       // Customer Debtors Book
       match /customers/{customerId} {
         allow get: if isValidId(businessId) && isValidId(customerId) && isBusinessOwner(businessId);
-        allow list: if isBusinessOwner(businessId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isBusinessOwner(businessId);
         allow create: if isValidId(businessId) && isValidId(customerId)
           && isBusinessOwner(businessId)
           && isValidCustomer(incoming(), businessId)
@@ -419,7 +490,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'notes', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'phone', 'address', 'creditLimit', 'notes', 'updatedAt'])
             || incoming().diff(existing()).affectedKeys().hasOnly(['totalCredit', 'balanceOwed', 'updatedAt'])
             || incoming().diff(existing()).affectedKeys().hasOnly(['totalPaid', 'balanceOwed', 'updatedAt'])
             || incoming().diff(existing()).affectedKeys().hasOnly(['totalCredit', 'totalPaid', 'balanceOwed', 'updatedAt'])
@@ -430,7 +501,7 @@ service cloud.firestore {
       // Customer Repayments (Immutable Ledger)
       match /customer_payments/{paymentId} {
         allow get: if isValidId(businessId) && isValidId(paymentId) && isBusinessOwner(businessId);
-        allow list: if isBusinessOwner(businessId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isBusinessOwner(businessId);
         allow create: if isValidId(businessId) && isValidId(paymentId)
           && isBusinessOwner(businessId)
           && isValidCustomerPayment(incoming(), businessId)
@@ -443,7 +514,7 @@ service cloud.firestore {
       // Notifications
       match /notifications/{notificationId} {
         allow get: if isValidId(businessId) && isValidId(notificationId) && isBusinessOwner(businessId);
-        allow list: if isBusinessOwner(businessId) && resource.data.ownerId == request.auth.uid;
+        allow list: if isBusinessOwner(businessId);
         allow create: if isValidId(businessId) && isValidId(notificationId)
           && isBusinessOwner(businessId)
           && isValidNotification(incoming(), businessId)

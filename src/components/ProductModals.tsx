@@ -9,9 +9,11 @@ import {
   MessageCircle,
   Copy,
   Check,
-  RotateCcw
+  RotateCcw,
+  Lock
 } from 'lucide-react';
 import type { Business, MovementType, Product, Sale, SaleItem, Supplier } from '../lib/types';
+import { FREE_PRODUCT_LIMIT, type FeatureGateKey } from '../lib/plans';
 import {
   bulkImportProducts,
   compressImageFile,
@@ -27,6 +29,8 @@ export function ProductModal({
   businessId,
   product,
   initialBarcode = '',
+  canUsePackPricing = true,
+  onRequireUpgrade,
   onClose,
   onSaved,
   showToast
@@ -34,6 +38,8 @@ export function ProductModal({
   businessId: string;
   product: Product | null;
   initialBarcode?: string;
+  canUsePackPricing?: boolean;
+  onRequireUpgrade?: (gate: FeatureGateKey) => void;
   onClose: () => void;
   onSaved: () => Promise<void>;
   showToast: (msg: string, type?: 'success' | 'error') => void;
@@ -240,19 +246,37 @@ export function ProductModal({
 
           {/* Carton / Pack Pricing Toggle */}
           <div className="border border-slate-200 rounded-xl p-3.5 space-y-3 bg-slate-50/50">
-            <label className="flex items-center justify-between cursor-pointer">
+            <div className="flex items-center justify-between gap-3">
               <div>
-                <span className="text-xs font-bold text-slate-900">Sell by Carton / Pack too?</span>
+                <div className="flex items-center gap-1.5">
+                  <span className="text-xs font-bold text-slate-900">Sell by Carton / Pack too?</span>
+                  {!canUsePackPricing && (
+                    <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-extrabold uppercase">
+                      Starter
+                    </span>
+                  )}
+                </div>
                 <p className="text-[11px] text-slate-500">Keep stock in single pieces &amp; sell whole packs at a wholesale price</p>
               </div>
-              <input
-                type="checkbox"
-                checked={hasPackPricing}
-                onChange={(e) => setHasPackPricing(e.target.checked)}
-                className="w-4 h-4 accent-emerald-600 rounded"
-              />
-            </label>
-            {hasPackPricing && (
+              {canUsePackPricing ? (
+                <input
+                  type="checkbox"
+                  checked={hasPackPricing}
+                  onChange={(e) => setHasPackPricing(e.target.checked)}
+                  className="w-4 h-4 accent-emerald-600 rounded cursor-pointer"
+                />
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onRequireUpgrade?.('pack_pricing')}
+                  className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-[10px] font-bold hover:bg-slate-800 shrink-0"
+                >
+                  <Lock className="w-3 h-3" />
+                  Unlock
+                </button>
+              )}
+            </div>
+            {hasPackPricing && canUsePackPricing && (
               <div className="grid grid-cols-3 gap-2 pt-1">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-600 mb-1">Pack Unit</label>
@@ -348,17 +372,26 @@ export function ProductModal({
 // ==================== CSV IMPORT MODAL ====================
 export function CsvImportModal({
   businessId,
+  currentProductCount = 0,
+  canUnlimitedProducts = true,
+  onRequireUpgrade,
   onClose,
   onImported,
   showToast
 }: {
   businessId: string;
+  currentProductCount?: number;
+  canUnlimitedProducts?: boolean;
+  onRequireUpgrade?: (gate: FeatureGateKey) => void;
   onClose: () => void;
   onImported: () => Promise<void>;
   showToast: (msg: string, type?: 'success' | 'error') => void;
 }) {
   const [parsed, setParsed] = useState<any[]>([]);
   const [importing, setImporting] = useState(false);
+
+  const remainingFreeSlots = Math.max(0, FREE_PRODUCT_LIMIT - currentProductCount);
+  const exceedsFreeCap = !canUnlimitedProducts && parsed.length > remainingFreeSlots;
 
   const downloadTemplate = () => {
     const csv = [
@@ -411,6 +444,10 @@ export function CsvImportModal({
 
   const handleImport = async () => {
     if (!parsed.length) return;
+    if (exceedsFreeCap) {
+      onRequireUpgrade?.('unlimited_products');
+      return;
+    }
     setImporting(true);
     try {
       const count = await bulkImportProducts(businessId, parsed);
@@ -427,7 +464,14 @@ export function CsvImportModal({
     <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-end sm:items-center justify-center p-0 sm:p-4">
       <div className="bg-white w-full sm:max-w-lg rounded-t-2xl sm:rounded-2xl shadow-xl overflow-hidden">
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
-          <h3 className="text-base font-bold text-slate-900">Import Products (CSV)</h3>
+          <div>
+            <h3 className="text-base font-bold text-slate-900">Import Products (CSV)</h3>
+            {!canUnlimitedProducts && (
+              <p className="text-[11px] text-slate-500">
+                Free plan: {remainingFreeSlots} of {FREE_PRODUCT_LIMIT} slots left
+              </p>
+            )}
+          </div>
           <button type="button" onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100"><X className="w-5 h-5" /></button>
         </div>
         <div className="p-5 space-y-4">
@@ -459,6 +503,20 @@ export function CsvImportModal({
                   </div>
                 ))}
               </div>
+              {exceedsFreeCap && (
+                <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900 space-y-1.5">
+                  <p className="font-bold">
+                    Free plan allows {remainingFreeSlots} more product{remainingFreeSlots === 1 ? '' : 's'} ({parsed.length} in file).
+                  </p>
+                  <button
+                    type="button"
+                    onClick={() => onRequireUpgrade?.('unlimited_products')}
+                    className="font-bold text-emerald-700 hover:underline"
+                  >
+                    Upgrade to Starter (₦2,000/mo) for unlimited products →
+                  </button>
+                </div>
+              )}
             </div>
           )}
 
@@ -470,7 +528,11 @@ export function CsvImportModal({
               onClick={handleImport}
               className="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50"
             >
-              {importing ? 'Importing…' : `Import ${parsed.length || ''} Products`}
+              {importing
+                ? 'Importing…'
+                : exceedsFreeCap
+                ? 'Upgrade for Unlimited'
+                : `Import ${parsed.length || ''} Products`}
             </button>
           </div>
         </div>
@@ -588,12 +650,18 @@ export function ReceiptModal({
   business,
   sale,
   items,
+  canWhatsappShare = true,
+  canVoidSale = true,
+  onRequireUpgrade,
   onClose,
   onVoidSale
 }: {
   business: Business;
   sale: Sale;
   items: SaleItem[];
+  canWhatsappShare?: boolean;
+  canVoidSale?: boolean;
+  onRequireUpgrade?: (gate: FeatureGateKey) => void;
   onClose: () => void;
   onVoidSale?: (sale: Sale) => void;
 }) {
@@ -702,19 +770,32 @@ export function ReceiptModal({
             </div>
           )}
 
-          <p className="text-center text-[10px] text-slate-400 pt-1">Thank you for shopping with us!</p>
+          <p className="text-center text-[10px] text-slate-500 pt-1 whitespace-pre-wrap">
+            {(business.receiptFooter || '').trim() || 'Thank you for shopping with us!'}
+          </p>
         </div>
 
         <div className="no-print p-4 bg-slate-50 border-t border-slate-200 space-y-2">
-          <a
-            href={whatsappUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700"
-          >
-            <MessageCircle className="w-4 h-4" />
-            Share Receipt on WhatsApp
-          </a>
+          {canWhatsappShare ? (
+            <a
+              href={whatsappUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700"
+            >
+              <MessageCircle className="w-4 h-4" />
+              Share Receipt on WhatsApp
+            </a>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onRequireUpgrade?.('whatsapp_share')}
+              className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              Share Receipt on WhatsApp (Starter)
+            </button>
+          )}
           <div className="grid grid-cols-2 gap-2">
             <button
               type="button"
@@ -736,11 +817,17 @@ export function ReceiptModal({
           {onVoidSale && !isVoided && (
             <button
               type="button"
-              onClick={() => onVoidSale(sale)}
+              onClick={() => {
+                if (!canVoidSale) {
+                  onRequireUpgrade?.('void_sale');
+                } else {
+                  onVoidSale(sale);
+                }
+              }}
               className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-xl text-red-600 hover:bg-red-50 text-xs font-semibold"
             >
-              <RotateCcw className="w-3.5 h-3.5" />
-              Refund / Void Sale &amp; Restore Stock
+              {canVoidSale ? <RotateCcw className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5" />}
+              Refund / Void Sale &amp; Restore Stock {!canVoidSale && '(Business)'}
             </button>
           )}
         </div>

@@ -12,9 +12,11 @@ import {
   Receipt,
   Pencil,
   Trash2,
-  Users
+  Users,
+  Lock
 } from 'lucide-react';
 import type { Business, Customer, CustomerPayment, RepaymentMethod, Sale } from '../lib/types';
+import { getEffectivePlan, hasPlanAccess, type FeatureGateKey } from '../lib/plans';
 import { deleteCustomer, recordCustomerRepayment, saveCustomer } from '../lib/store';
 import {
   buildDebtReminderMessage,
@@ -31,6 +33,7 @@ interface DebtorsTabProps {
   sales: Sale[];
   onDataChanged: () => Promise<void>;
   onViewReceipt: (sale: Sale) => void;
+  onRequireUpgrade?: (gate: FeatureGateKey) => void;
   showToast: (message: string, type?: 'success' | 'error') => void;
   onConfirmDelete: (title: string, message: string, onConfirm: () => Promise<void>) => void;
 }
@@ -42,9 +45,13 @@ export default function DebtorsTab({
   sales,
   onDataChanged,
   onViewReceipt,
+  onRequireUpgrade,
   showToast,
   onConfirmDelete
 }: DebtorsTabProps) {
+  const effectivePlan = getEffectivePlan(business);
+  const canWhatsappShare = hasPlanAccess(effectivePlan, 'starter');
+  const canCreditLimits = hasPlanAccess(effectivePlan, 'starter');
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'all' | 'owing' | 'cleared'>('all');
   const [showFormModal, setShowFormModal] = useState(false);
@@ -91,12 +98,13 @@ export default function DebtorsTab({
   }, [customers, filter, search]);
 
   const customerHistory = useMemo(() => {
-    if (!selectedCustomer) return { creditSales: [], payments: [] };
-    const creditSales = sales.filter(
-      (s) => s.customerId === selectedCustomer.id && (s.paymentMethod === 'Credit' || s.balanceDue > 0)
+    if (!selectedCustomer) return { allSales: [], payments: [], totalSpent: 0 };
+    const allSales = sales.filter(
+      (s) => s.customerId === selectedCustomer.id && s.status !== 'voided'
     );
+    const totalSpent = allSales.reduce((sum, s) => sum + s.totalAmount, 0);
     const payments = customerPayments.filter((p) => p.customerId === selectedCustomer.id);
-    return { creditSales, payments };
+    return { allSales, payments, totalSpent };
   }, [selectedCustomer, sales, customerPayments]);
 
   return (
@@ -104,9 +112,9 @@ export default function DebtorsTab({
       {/* Header */}
       <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
         <div>
-          <h3 className="text-base font-bold text-slate-900">Customer Debtors Book</h3>
+          <h3 className="text-base font-bold text-slate-900">Customers &amp; Debtors Book</h3>
           <p className="text-xs text-slate-500">
-            Track credit sales, record partial repayments, and send one-tap WhatsApp reminders
+            Track regular buyers, credit limits, purchase history, repayments, and WhatsApp reminders
           </p>
         </div>
         <button
@@ -118,7 +126,7 @@ export default function DebtorsTab({
           className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 active:scale-[0.98] transition-all"
         >
           <UserPlus className="w-4 h-4" />
-          Add Debtor
+          Add Customer
         </button>
       </div>
 
@@ -132,15 +140,26 @@ export default function DebtorsTab({
             </p>
           </div>
           <div className="flex items-center gap-2">
-            <a
-              href={lastPaymentShareUrl.url}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700"
-            >
-              <MessageCircle className="w-4 h-4" />
-              Send Confirmation
-            </a>
+            {canWhatsappShare ? (
+              <a
+                href={lastPaymentShareUrl.url}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700"
+              >
+                <MessageCircle className="w-4 h-4" />
+                Send Confirmation
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onRequireUpgrade?.('whatsapp_share')}
+                className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
+              >
+                <Lock className="w-3.5 h-3.5" />
+                WhatsApp (Starter)
+              </button>
+            )}
             <button
               type="button"
               onClick={() => setLastPaymentShareUrl(null)}
@@ -186,7 +205,7 @@ export default function DebtorsTab({
           {[
             { id: 'all', label: 'All' },
             { id: 'owing', label: 'Owing' },
-            { id: 'cleared', label: 'Cleared' }
+            { id: 'cleared', label: 'Regular / Cleared' }
           ].map((opt) => (
             <button
               key={opt.id}
@@ -260,9 +279,23 @@ export default function DebtorsTab({
                   </div>
                 </div>
 
-                <div className="flex items-center justify-between text-xs text-slate-500 pt-2 border-t border-slate-100">
+                <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-slate-500 pt-2 border-t border-slate-100">
                   <span>Credit: {formatNaira(customer.totalCredit)}</span>
                   <span>Paid: {formatNaira(customer.totalPaid)}</span>
+                  {Number(customer.creditLimit || 0) > 0 && (
+                    <span
+                      className={`font-bold ${
+                        customer.balanceOwed > Number(customer.creditLimit)
+                          ? 'text-red-600'
+                          : customer.balanceOwed >= Number(customer.creditLimit) * 0.8
+                          ? 'text-amber-600'
+                          : 'text-slate-600'
+                      }`}
+                    >
+                      Limit: {formatNaira(Number(customer.creditLimit))}
+                      {customer.balanceOwed > Number(customer.creditLimit) ? ' (Over!)' : ''}
+                    </span>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center gap-2">
@@ -277,15 +310,26 @@ export default function DebtorsTab({
                     </button>
                   )}
                   {isOwing && (
-                    <a
-                      href={reminderUrl}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="flex-1 min-w-[130px] inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 text-xs font-semibold hover:bg-emerald-100"
-                    >
-                      <MessageCircle className="w-3.5 h-3.5" />
-                      WhatsApp Remind
-                    </a>
+                    canWhatsappShare ? (
+                      <a
+                        href={reminderUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="flex-1 min-w-[130px] inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 text-xs font-semibold hover:bg-emerald-100"
+                      >
+                        <MessageCircle className="w-3.5 h-3.5" />
+                        WhatsApp Remind
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onRequireUpgrade?.('whatsapp_share')}
+                        className="flex-1 min-w-[130px] inline-flex items-center justify-center gap-1.5 px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-700 text-xs font-semibold hover:bg-slate-100"
+                      >
+                        <Lock className="w-3.5 h-3.5" />
+                        Remind (Starter)
+                      </button>
+                    )
                   )}
                   <button
                     type="button"
@@ -352,7 +396,13 @@ export default function DebtorsTab({
             </div>
 
             <div className="p-5 space-y-5 flex-1">
-              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 grid grid-cols-3 gap-2 text-center">
+              <div className="bg-slate-50 border border-slate-200 rounded-xl p-4 grid grid-cols-2 sm:grid-cols-4 gap-2 text-center">
+                <div>
+                  <p className="text-[11px] text-slate-500">Total Spent</p>
+                  <p className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">
+                    {formatNaira(customerHistory.totalSpent)}
+                  </p>
+                </div>
                 <div>
                   <p className="text-[11px] text-slate-500">Total Credit</p>
                   <p className="text-sm font-bold text-slate-900 tabular-nums mt-0.5">
@@ -376,6 +426,20 @@ export default function DebtorsTab({
                   </p>
                 </div>
               </div>
+              {Number(selectedCustomer.creditLimit || 0) > 0 && (
+                <div
+                  className={`px-3.5 py-2 rounded-xl text-xs font-bold flex items-center justify-between ${
+                    selectedCustomer.balanceOwed > Number(selectedCustomer.creditLimit)
+                      ? 'bg-red-50 text-red-700 border border-red-200'
+                      : 'bg-sky-50 text-sky-800 border border-sky-200'
+                  }`}
+                >
+                  <span>Credit Limit</span>
+                  <span className="tabular-nums">
+                    {formatNaira(selectedCustomer.balanceOwed)} / {formatNaira(Number(selectedCustomer.creditLimit))}
+                  </span>
+                </div>
+              )}
 
               {selectedCustomer.balanceOwed > 0 && (
                 <div className="flex gap-2">
@@ -387,18 +451,29 @@ export default function DebtorsTab({
                     <Banknote className="w-4 h-4" />
                     Record Repayment
                   </button>
-                  <a
-                    href={buildWhatsAppUrl(
-                      selectedCustomer.phone,
-                      buildDebtReminderMessage(business, selectedCustomer)
-                    )}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 text-sm font-semibold hover:bg-emerald-100"
-                  >
-                    <MessageCircle className="w-4 h-4" />
-                    Remind
-                  </a>
+                  {canWhatsappShare ? (
+                    <a
+                      href={buildWhatsAppUrl(
+                        selectedCustomer.phone,
+                        buildDebtReminderMessage(business, selectedCustomer)
+                      )}
+                      target="_blank"
+                      rel="noopener noreferrer"
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 text-sm font-semibold hover:bg-emerald-100"
+                    >
+                      <MessageCircle className="w-4 h-4" />
+                      Remind
+                    </a>
+                  ) : (
+                    <button
+                      type="button"
+                      onClick={() => onRequireUpgrade?.('whatsapp_share')}
+                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-700 text-sm font-semibold hover:bg-slate-100"
+                    >
+                      <Lock className="w-4 h-4" />
+                      Remind
+                    </button>
+                  )}
                 </div>
               )}
 
@@ -432,18 +507,18 @@ export default function DebtorsTab({
                 )}
               </div>
 
-              {/* Credit Sales */}
+              {/* All Purchases / Sales History */}
               <div>
                 <h5 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2.5">
-                  Credit Sales ({customerHistory.creditSales.length})
+                  Purchase History ({customerHistory.allSales.length})
                 </h5>
-                {customerHistory.creditSales.length === 0 ? (
+                {customerHistory.allSales.length === 0 ? (
                   <p className="text-xs text-slate-500 bg-slate-50 rounded-lg p-3">
-                    No POS credit receipts linked yet.
+                    No POS receipts linked to this customer yet.
                   </p>
                 ) : (
                   <div className="space-y-2">
-                    {customerHistory.creditSales.map((s) => (
+                    {customerHistory.allSales.map((s) => (
                       <button
                         key={s.id}
                         type="button"
@@ -453,7 +528,9 @@ export default function DebtorsTab({
                         <div className="flex items-center gap-2.5">
                           <Receipt className="w-4 h-4 text-slate-400" />
                           <div>
-                            <p className="text-xs font-bold text-slate-900">{s.receiptNumber}</p>
+                            <p className="text-xs font-bold text-slate-900">
+                              {s.receiptNumber} <span className="font-normal text-slate-500">• {s.paymentMethod}</span>
+                            </p>
                             <p className="text-[11px] text-slate-500 inline-flex items-center gap-1">
                               <Clock className="w-3 h-3" />
                               {new Date(s.createdAt).toLocaleDateString('en-NG')}
@@ -462,9 +539,11 @@ export default function DebtorsTab({
                         </div>
                         <div className="text-right">
                           <p className="text-sm font-bold text-slate-900 tabular-nums">{formatNaira(s.totalAmount)}</p>
-                          <p className="text-[11px] text-red-600 tabular-nums">
-                            Due: {formatNaira(s.balanceDue)}
-                          </p>
+                          {s.balanceDue > 0 && (
+                            <p className="text-[11px] text-red-600 tabular-nums">
+                              Due: {formatNaira(s.balanceDue)}
+                            </p>
+                          )}
                         </div>
                       </button>
                     ))}
@@ -481,11 +560,13 @@ export default function DebtorsTab({
         <CustomerFormModal
           businessId={business.id}
           customer={editingCustomer}
+          canCreditLimits={canCreditLimits}
+          onRequireUpgrade={onRequireUpgrade}
           onClose={() => setShowFormModal(false)}
           onSaved={async () => {
             setShowFormModal(false);
             await onDataChanged();
-            showToast(editingCustomer ? 'Customer updated' : 'Debtor added', 'success');
+            showToast(editingCustomer ? 'Customer updated' : 'Customer added', 'success');
           }}
           showToast={showToast}
         />
@@ -523,12 +604,16 @@ export default function DebtorsTab({
 function CustomerFormModal({
   businessId,
   customer,
+  canCreditLimits = true,
+  onRequireUpgrade,
   onClose,
   onSaved,
   showToast
 }: {
   businessId: string;
   customer: Customer | null;
+  canCreditLimits?: boolean;
+  onRequireUpgrade?: (gate: FeatureGateKey) => void;
   onClose: () => void;
   onSaved: () => Promise<void>;
   showToast: (msg: string, type?: 'success' | 'error') => void;
@@ -536,6 +621,9 @@ function CustomerFormModal({
   const [name, setName] = useState(customer?.name || '');
   const [phone, setPhone] = useState(customer?.phone || '');
   const [address, setAddress] = useState(customer?.address || '');
+  const [creditLimit, setCreditLimit] = useState(
+    customer?.creditLimit && customer.creditLimit > 0 ? String(customer.creditLimit) : ''
+  );
   const [openingBalance, setOpeningBalance] = useState('');
   const [notes, setNotes] = useState(customer?.notes || '');
   const [saving, setSaving] = useState(false);
@@ -551,6 +639,7 @@ function CustomerFormModal({
         phone,
         address,
         notes,
+        creditLimit: Number(creditLimit || 0),
         openingBalance: customer ? undefined : Number(openingBalance || 0)
       });
       await onSaved();
@@ -566,7 +655,7 @@ function CustomerFormModal({
       <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl shadow-xl border border-slate-200 overflow-hidden">
         <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
           <h4 className="text-base font-bold text-slate-900">
-            {customer ? 'Edit Customer' : 'Add Credit Customer'}
+            {customer ? 'Edit Customer' : 'Add Customer / Debtor'}
           </h4>
           <button type="button" onClick={onClose} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100">
             <X className="w-5 h-5" />
@@ -611,6 +700,41 @@ function CustomerFormModal({
             </div>
           )}
           <div>
+            <div className="flex items-center justify-between mb-1">
+              <label className="block text-xs font-semibold text-slate-700">
+                Credit Limit (₦, optional)
+              </label>
+              {!canCreditLimits && (
+                <span className="px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 text-[9px] font-extrabold uppercase">
+                  Starter
+                </span>
+              )}
+            </div>
+            {canCreditLimits ? (
+              <input
+                type="number"
+                min="0"
+                step="any"
+                value={creditLimit}
+                onChange={(e) => setCreditLimit(e.target.value)}
+                placeholder="e.g. 50000 (0 = no limit)"
+                className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            ) : (
+              <button
+                type="button"
+                onClick={() => onRequireUpgrade?.('credit_limits')}
+                className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 flex items-center justify-between hover:bg-slate-100"
+              >
+                <span>Set credit limits &amp; over-limit warnings</span>
+                <span className="inline-flex items-center gap-1 text-emerald-700 font-bold">
+                  <Lock className="w-3.5 h-3.5" />
+                  Unlock
+                </span>
+              </button>
+            )}
+          </div>
+          <div>
             <label className="block text-xs font-semibold text-slate-700 mb-1">Address / Shop Location</label>
             <input
               type="text"
@@ -643,7 +767,7 @@ function CustomerFormModal({
               disabled={saving}
               className="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50"
             >
-              {saving ? 'Saving…' : customer ? 'Save Changes' : 'Add Debtor'}
+              {saving ? 'Saving…' : customer ? 'Save Changes' : 'Save Customer'}
             </button>
           </div>
         </form>

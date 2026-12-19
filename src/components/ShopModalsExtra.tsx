@@ -5,7 +5,8 @@ import {
   Copy,
   Check,
   ClipboardList,
-  Wallet
+  Wallet,
+  Lock
 } from 'lucide-react';
 import type {
   Business,
@@ -15,6 +16,9 @@ import type {
   Sale,
   Supplier
 } from '../lib/types';
+import { getEffectivePlan, hasPlanAccess, type FeatureGateKey } from '../lib/plans';
+import { updateBusiness } from '../lib/store';
+import { extractFirebaseErrorMessage } from '../lib/firebase';
 import {
   buildDailyClosingMessage,
   buildRestockOrderMessage,
@@ -32,6 +36,8 @@ export function DailyClosingModal({
   customerPayments,
   products,
   privacyLocked = false,
+  onBusinessUpdated,
+  onRequireUpgrade,
   onClose
 }: {
   business: Business;
@@ -40,12 +46,49 @@ export function DailyClosingModal({
   customerPayments: CustomerPayment[];
   products: Product[];
   privacyLocked?: boolean;
+  onBusinessUpdated?: (next: Business) => void;
+  onRequireUpgrade?: (gate: FeatureGateKey) => void;
   onClose: () => void;
 }) {
+  const effectivePlan = getEffectivePlan(business);
+  const canCashDrawer = hasPlanAccess(effectivePlan, 'premium');
+  const canWhatsappShare = hasPlanAccess(effectivePlan, 'starter');
+  const todayStr = new Date().toISOString().slice(0, 10);
+  const savedTodayFloat =
+    business.openingCashFloatDate === todayStr ? Number(business.openingCashFloat || 0) : 0;
+  const [floatInput, setFloatInput] = useState(savedTodayFloat > 0 ? String(savedTodayFloat) : '');
+  const [actualCashInput, setActualCashInput] = useState('');
+  const [savingFloat, setSavingFloat] = useState(false);
+  const [floatSavedMsg, setFloatSavedMsg] = useState('');
   const [copied, setCopied] = useState(false);
 
+  const openingFloat = Math.max(0, Number(floatInput || 0) || 0);
+  const actualCashCounted =
+    actualCashInput.trim() === '' ? null : Math.max(0, Number(actualCashInput) || 0);
+
+  const handleSaveFloat = async () => {
+    setSavingFloat(true);
+    setFloatSavedMsg('');
+    try {
+      await updateBusiness(business.id, {
+        openingCashFloat: openingFloat,
+        openingCashFloatDate: todayStr
+      });
+      onBusinessUpdated?.({
+        ...business,
+        openingCashFloat: openingFloat,
+        openingCashFloatDate: todayStr
+      });
+      setFloatSavedMsg('Saved');
+      setTimeout(() => setFloatSavedMsg(''), 2000);
+    } catch (err) {
+      setFloatSavedMsg(extractFirebaseErrorMessage(err));
+    } finally {
+      setSavingFloat(false);
+    }
+  };
+
   const summary: DailyClosingSummary = useMemo(() => {
-    const todayStr = new Date().toISOString().slice(0, 10);
     const todaySales = sales.filter((s) => s.status !== 'voided' && s.createdAt.slice(0, 10) === todayStr);
     const todayExpenses = expenses.filter((e) => (e.expenseDate || e.createdAt.slice(0, 10)) === todayStr);
     const todayRepayments = customerPayments.filter(
@@ -96,18 +139,24 @@ export function DailyClosingModal({
       salesCount: todaySales.length,
       revenue,
       discounts,
+      openingFloat,
       cashTotal,
       transferTotal,
       posTotal,
       creditBalance,
       expenses: expTotal,
-      estimatedDrawerCash: Math.max(0, cashTotal + debtCashToday - expTotal),
+      estimatedDrawerCash: Math.max(0, openingFloat + cashTotal + debtCashToday - expTotal),
+      actualCashCounted,
       grossProfit,
       netProfit,
       debtCollectedToday,
+      debtCashToday,
       lowStockCount
     };
-  }, [sales, expenses, customerPayments, products]);
+  }, [sales, expenses, customerPayments, products, todayStr, openingFloat, actualCashCounted]);
+
+  const drawerVariance =
+    actualCashCounted !== null ? actualCashCounted - summary.estimatedDrawerCash : null;
 
   const message = buildDailyClosingMessage(business, summary);
   const waUrl = buildWhatsAppUrl(business.phone || '', message);
@@ -154,7 +203,84 @@ export function DailyClosingModal({
             </div>
           </div>
 
+          {/* Cash Drawer Float & Reconciliation (Premium) */}
+          {canCashDrawer ? (
+            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200 space-y-2.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-bold text-slate-700">Opening Cash Float (₦)</label>
+                <div className="flex items-center gap-1.5">
+                  <input
+                    type="number"
+                    min="0"
+                    value={floatInput}
+                    onChange={(e) => setFloatInput(e.target.value)}
+                    placeholder="0"
+                    className="w-28 px-2.5 py-1.5 text-xs font-bold text-right bg-white border border-slate-300 rounded-lg tabular-nums"
+                  />
+                  <button
+                    type="button"
+                    disabled={savingFloat}
+                    onClick={handleSaveFloat}
+                    className="px-2.5 py-1.5 rounded-lg bg-slate-900 text-white text-[10px] font-bold hover:bg-slate-800 disabled:opacity-50"
+                  >
+                    {savingFloat ? '…' : floatSavedMsg === 'Saved' ? 'Saved' : 'Save'}
+                  </button>
+                </div>
+              </div>
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-bold text-slate-700">Actual Cash Counted (₦)</label>
+                <input
+                  type="number"
+                  min="0"
+                  value={actualCashInput}
+                  onChange={(e) => setActualCashInput(e.target.value)}
+                  placeholder="Optional"
+                  className="w-28 px-2.5 py-1.5 text-xs font-bold text-right bg-white border border-slate-300 rounded-lg tabular-nums"
+                />
+              </div>
+              {drawerVariance !== null && (
+                <div
+                  className={`px-3 py-1.5 rounded-lg text-[11px] font-extrabold flex items-center justify-between tabular-nums ${
+                    drawerVariance === 0
+                      ? 'bg-emerald-100 text-emerald-800'
+                      : drawerVariance > 0
+                      ? 'bg-sky-100 text-sky-800'
+                      : 'bg-red-100 text-red-700'
+                  }`}
+                >
+                  <span>Drawer Variance</span>
+                  <span>
+                    {drawerVariance === 0
+                      ? 'Balanced (₦0)'
+                      : drawerVariance > 0
+                      ? `Over +${formatNaira(drawerVariance)}`
+                      : `Short -${formatNaira(Math.abs(drawerVariance))}`}
+                  </span>
+                </div>
+              )}
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={() => onRequireUpgrade?.('cash_drawer')}
+              className="w-full p-3.5 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between gap-2 text-left hover:bg-slate-100"
+            >
+              <div>
+                <p className="text-xs font-bold text-slate-900">Opening Cash Float &amp; Drawer Variance</p>
+                <p className="text-[11px] text-slate-500">Count actual drawer cash and spot shortages automatically</p>
+              </div>
+              <span className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-slate-900 text-white text-[10px] font-bold shrink-0">
+                <Lock className="w-3 h-3" />
+                Premium
+              </span>
+            </button>
+          )}
+
           <div className="border border-slate-200 rounded-xl divide-y divide-slate-100 text-xs">
+            <div className="px-3.5 py-2.5 flex justify-between">
+              <span className="text-slate-600">Opening Cash Float</span>
+              <span className="font-bold tabular-nums">{formatNaira(summary.openingFloat)}</span>
+            </div>
             <div className="px-3.5 py-2.5 flex justify-between">
               <span className="text-slate-600">Cash Sales</span>
               <span className="font-bold tabular-nums">{formatNaira(summary.cashTotal)}</span>
@@ -196,15 +322,26 @@ export function DailyClosingModal({
           </div>
 
           <div className="space-y-2 pt-1">
-            <a
-              href={waUrl}
-              target="_blank"
-              rel="noopener noreferrer"
-              className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700"
-            >
-              <MessageCircle className="w-4 h-4" />
-              Send Closing Summary on WhatsApp
-            </a>
+            {canWhatsappShare ? (
+              <a
+                href={waUrl}
+                target="_blank"
+                rel="noopener noreferrer"
+                className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700"
+              >
+                <MessageCircle className="w-4 h-4" />
+                Send Closing Summary on WhatsApp
+              </a>
+            ) : (
+              <button
+                type="button"
+                onClick={() => onRequireUpgrade?.('whatsapp_share')}
+                className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800"
+              >
+                <Lock className="w-4 h-4" />
+                Send Closing Summary on WhatsApp (Starter)
+              </button>
+            )}
             <button
               type="button"
               onClick={handleCopy}

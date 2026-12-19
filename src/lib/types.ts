@@ -42,10 +42,34 @@ export interface Business {
   phone: string;
   address: string;
   plan: PlanType;
+  planExpiresAt?: string;
   bankName?: string;
   accountNumber?: string;
   accountName?: string;
   privacyPinHash?: string;
+  receiptFooter?: string;
+  openingCashFloat?: number;
+  openingCashFloatDate?: string;
+  createdAt: string;
+  updatedAt: string;
+}
+
+export type UpgradeRequestStatus = 'pending' | 'approved' | 'rejected';
+
+export interface UpgradeRequest {
+  id: string;
+  ownerId: string;
+  businessId: string;
+  ownerEmail: string;
+  ownerName: string;
+  shopName: string;
+  requestedPlan: Exclude<PlanType, 'free'>;
+  amountNaira: number;
+  senderName: string;
+  transferNote: string;
+  status: UpgradeRequestStatus;
+  adminNote?: string;
+  reviewedAt?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -186,6 +210,7 @@ export interface Customer {
   totalCredit: number;
   totalPaid: number;
   balanceOwed: number;
+  creditLimit?: number;
   notes: string;
   createdAt: string;
   updatedAt: string;
