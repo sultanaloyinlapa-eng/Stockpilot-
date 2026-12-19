@@ -1,0 +1,1965 @@
+import React, { useMemo, useState } from 'react';
+import {
+  Boxes,
+  Plus,
+  Search,
+  Trash2,
+  Edit3,
+  Truck,
+  Phone,
+  Mail,
+  MapPin,
+  Banknote,
+  Download,
+  FileText,
+  Upload,
+  Globe,
+  ExternalLink,
+  CheckCircle2,
+  Clock,
+  X,
+  AlertTriangle,
+  Sparkles,
+  Store,
+  ClipboardList,
+  Wallet,
+  Lock,
+  TrendingUp,
+  PackageX,
+  Landmark
+} from 'lucide-react';
+import {
+  ResponsiveContainer,
+  BarChart,
+  Bar,
+  XAxis,
+  YAxis,
+  Tooltip,
+  CartesianGrid,
+  PieChart,
+  Pie,
+  Cell
+} from 'recharts';
+import {
+  BUSINESS_TYPES,
+  EXPENSE_CATEGORIES,
+  type Business,
+  type BusinessType,
+  type Expense,
+  type ExpenseCategory,
+  type PlanType,
+  type Product,
+  type RepaymentMethod,
+  type Sale,
+  type SaleItem,
+  type StockMovement,
+  type Supplier,
+  type SupplierPayment,
+  type SupplierPurchase
+} from '../lib/types';
+import {
+  bulkImportProducts,
+  deleteExpense,
+  hashPrivacyPin,
+  recordSupplierPayment,
+  recordSupplierPurchase,
+  saveExpense,
+  saveSupplier,
+  updateBusiness
+} from '../lib/store';
+import { formatNaira, formatStockDisplay } from '../lib/whatsapp';
+import { extractFirebaseErrorMessage } from '../lib/firebase';
+import { PWAInstallButton, CheckUpdatesButton } from './PWAInstall';
+import { PinUnlockGate } from './PrivacyPinModal';
+
+const EXPENSE_COLORS = ['#16A34A', '#0EA5E9', '#D97706', '#DC2626', '#6366F1', '#0D9488', '#64748B'];
+
+// ==================== INVENTORY TAB ====================
+export function InventoryTab({
+  products,
+  stockMovements,
+  onAdjustProduct,
+  onOpenQuickAdjust,
+  onOpenRestockOrder
+}: {
+  products: Product[];
+  stockMovements: StockMovement[];
+  onAdjustProduct: (product: Product) => void;
+  onOpenQuickAdjust: () => void;
+  onOpenRestockOrder?: () => void;
+}) {
+  const [filterType, setFilterType] = useState('all');
+  const [search, setSearch] = useState('');
+
+  const totalUnits = products.reduce((sum, p) => sum + p.quantity, 0);
+  const lowStockCount = products.filter((p) => p.quantity > 0 && p.quantity <= p.minStockLevel).length;
+  const outOfStockCount = products.filter((p) => p.quantity === 0).length;
+  const totalValuation = products.reduce((sum, p) => sum + p.quantity * p.purchaseCost, 0);
+
+  const filteredMovements = useMemo(() => {
+    return stockMovements.filter((m) => {
+      if (filterType !== 'all' && m.type !== filterType) return false;
+      const q = search.trim().toLowerCase();
+      if (!q) return true;
+      return m.productName.toLowerCase().includes(q) || m.note.toLowerCase().includes(q);
+    });
+  }, [stockMovements, filterType, search]);
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h3 className="text-base font-bold text-slate-900">Inventory Control</h3>
+          <p className="text-xs text-slate-500">Live stock counts, restocks, damaged items, and audit history</p>
+        </div>
+        <button
+          type="button"
+          onClick={onOpenQuickAdjust}
+          disabled={products.length === 0}
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50"
+        >
+          <Plus className="w-4 h-4" />
+          Adjust / Restock
+        </button>
+      </div>
+
+      <div className="grid grid-cols-2 lg:grid-cols-4 gap-3">
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Units in Stock</p>
+          <p className="text-xl sm:text-2xl font-bold text-slate-900 tabular-nums mt-1">
+            {totalUnits.toLocaleString('en-NG')}
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Low Stock Items</p>
+          <p className="text-xl sm:text-2xl font-bold text-amber-600 tabular-nums mt-1">{lowStockCount}</p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Out of Stock</p>
+          <p className="text-xl sm:text-2xl font-bold text-red-600 tabular-nums mt-1">{outOfStockCount}</p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Stock Value (Cost)</p>
+          <p className="text-xl sm:text-2xl font-bold text-emerald-700 tabular-nums mt-1">
+            {formatNaira(totalValuation)}
+          </p>
+        </div>
+      </div>
+
+      {/* Low Stock Quick Restock */}
+      {products.some((p) => p.quantity <= p.minStockLevel) && (
+        <div className="bg-amber-50 border border-amber-200 rounded-xl p-4 space-y-3">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-amber-900 font-bold text-sm">
+              <AlertTriangle className="w-4 h-4 text-amber-600" />
+              Items Needing Restock
+            </div>
+            {onOpenRestockOrder && (
+              <button
+                type="button"
+                onClick={onOpenRestockOrder}
+                className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700"
+              >
+                <ClipboardList className="w-3.5 h-3.5" />
+                Send WhatsApp Order List
+              </button>
+            )}
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {products
+              .filter((p) => p.quantity <= p.minStockLevel)
+              .slice(0, 6)
+              .map((p) => (
+                <div
+                  key={p.id}
+                  className="bg-white border border-amber-200 rounded-lg px-3 py-2 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-900 truncate">{p.name}</p>
+                    <p className="text-[11px] text-amber-700">
+                      {formatStockDisplay(p)} (min {p.minStockLevel})
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onAdjustProduct(p)}
+                    className="px-2.5 py-1.5 rounded-lg bg-emerald-600 text-white text-[11px] font-semibold hover:bg-emerald-700 shrink-0"
+                  >
+                    Restock
+                  </button>
+                </div>
+              ))}
+          </div>
+        </div>
+      )}
+
+      {/* Movement History */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row gap-3 sm:items-center justify-between">
+          <h4 className="text-sm font-bold text-slate-900">Stock Movement History</h4>
+          <div className="flex flex-wrap gap-2">
+            <div className="relative flex-1 sm:w-52">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={search}
+                onChange={(e) => setSearch(e.target.value)}
+                placeholder="Search product or note..."
+                className="w-full pl-9 pr-3 py-2 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-emerald-500"
+              />
+            </div>
+            <select
+              value={filterType}
+              onChange={(e) => setFilterType(e.target.value)}
+              className="px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+            >
+              <option value="all">All Types</option>
+              <option value="purchase">Purchase / Restock</option>
+              <option value="sale">Sale</option>
+              <option value="damaged">Damaged</option>
+              <option value="returned">Returned</option>
+              <option value="adjustment">Adjustment</option>
+            </select>
+          </div>
+        </div>
+
+        {filteredMovements.length === 0 ? (
+          <div className="p-10 text-center text-xs text-slate-500">
+            <Boxes className="w-8 h-8 text-slate-300 mx-auto mb-2" />
+            No stock movements recorded yet.
+          </div>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-slate-500 uppercase tracking-wider text-[10px]">
+                  <th className="py-3 px-4 font-semibold">Date</th>
+                  <th className="py-3 px-4 font-semibold">Product</th>
+                  <th className="py-3 px-4 font-semibold">Type</th>
+                  <th className="py-3 px-4 font-semibold">Change</th>
+                  <th className="py-3 px-4 font-semibold">Qty Flow</th>
+                  <th className="py-3 px-4 font-semibold">Note</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {filteredMovements.map((m) => (
+                  <tr key={m.id} className="hover:bg-slate-50">
+                    <td className="py-3 px-4 text-slate-500 whitespace-nowrap">
+                      {new Date(m.createdAt).toLocaleString('en-NG', {
+                        day: '2-digit',
+                        month: 'short',
+                        hour: '2-digit',
+                        minute: '2-digit'
+                      })}
+                    </td>
+                    <td className="py-3 px-4 font-semibold text-slate-900">{m.productName}</td>
+                    <td className="py-3 px-4">
+                      <span
+                        className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
+                          m.type === 'purchase' || m.type === 'returned'
+                            ? 'bg-emerald-50 text-emerald-700'
+                            : m.type === 'damaged'
+                            ? 'bg-red-50 text-red-700'
+                            : m.type === 'sale'
+                            ? 'bg-sky-50 text-sky-700'
+                            : 'bg-slate-100 text-slate-700'
+                        }`}
+                      >
+                        {m.type}
+                      </span>
+                    </td>
+                    <td
+                      className={`py-3 px-4 font-bold tabular-nums ${
+                        m.quantityChange >= 0 ? 'text-emerald-600' : 'text-red-600'
+                      }`}
+                    >
+                      {m.quantityChange >= 0 ? `+${m.quantityChange}` : m.quantityChange}
+                    </td>
+                    <td className="py-3 px-4 text-slate-600 tabular-nums whitespace-nowrap">
+                      {m.previousQty} → {m.newQty}
+                    </td>
+                    <td className="py-3 px-4 text-slate-500 max-w-[200px] truncate">{m.note || '—'}</td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ==================== EXPENSES TAB ====================
+export function ExpensesTab({
+  expenses,
+  businessId,
+  onSaved,
+  onDeleteClick,
+  showToast
+}: {
+  expenses: Expense[];
+  businessId: string;
+  onSaved: () => Promise<void>;
+  onDeleteClick: (title: string, msg: string, fn: () => Promise<void>) => void;
+  showToast: (msg: string, type?: 'success' | 'error') => void;
+}) {
+  const [modalOpen, setModalOpen] = useState(false);
+  const [editing, setEditing] = useState<Expense | null>(null);
+  const [categoryFilter, setCategoryFilter] = useState('all');
+
+  const todayStr = new Date().toISOString().split('T')[0];
+  const monthPrefix = todayStr.slice(0, 7);
+
+  const todaysTotal = expenses
+    .filter((e) => e.expenseDate === todayStr)
+    .reduce((sum, e) => sum + e.amount, 0);
+  const monthlyTotal = expenses
+    .filter((e) => e.expenseDate.startsWith(monthPrefix))
+    .reduce((sum, e) => sum + e.amount, 0);
+  const totalAll = expenses.reduce((sum, e) => sum + e.amount, 0);
+
+  const filtered = useMemo(() => {
+    if (categoryFilter === 'all') return expenses;
+    return expenses.filter((e) => e.category === categoryFilter);
+  }, [expenses, categoryFilter]);
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h3 className="text-base font-bold text-slate-900">Operating Expenses</h3>
+          <p className="text-xs text-slate-500">Track shop costs deducted from gross profit to calculate real net profit</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setEditing(null);
+            setModalOpen(true);
+          }}
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700"
+        >
+          <Plus className="w-4 h-4" />
+          Record Expense
+        </button>
+      </div>
+
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Today&apos;s Expenses</p>
+          <p className="text-2xl font-bold text-red-600 tabular-nums mt-1">{formatNaira(todaysTotal)}</p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">This Month</p>
+          <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">{formatNaira(monthlyTotal)}</p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">All-Time Expenses</p>
+          <p className="text-2xl font-bold text-slate-700 tabular-nums mt-1">{formatNaira(totalAll)}</p>
+        </div>
+      </div>
+
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="p-4 border-b border-slate-200 flex items-center justify-between gap-3">
+          <h4 className="text-sm font-bold text-slate-900">Expense Log</h4>
+          <select
+            value={categoryFilter}
+            onChange={(e) => setCategoryFilter(e.target.value)}
+            className="px-3 py-2 text-xs border border-slate-200 rounded-lg bg-white"
+          >
+            <option value="all">All Categories</option>
+            {EXPENSE_CATEGORIES.map((cat) => (
+              <option key={cat} value={cat}>
+                {cat}
+              </option>
+            ))}
+          </select>
+        </div>
+
+        {filtered.length === 0 ? (
+          <div className="p-10 text-center text-xs text-slate-500">No expenses recorded yet.</div>
+        ) : (
+          <div className="divide-y divide-slate-100">
+            {filtered.map((exp) => (
+              <div key={exp.id} className="p-4 flex items-center justify-between gap-3 hover:bg-slate-50">
+                <div className="min-w-0">
+                  <div className="flex items-center gap-2">
+                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-700">
+                      {exp.category}
+                    </span>
+                    <span className="text-xs text-slate-400">{exp.expenseDate}</span>
+                  </div>
+                  <p className="text-sm font-medium text-slate-900 mt-1 truncate">
+                    {exp.description || exp.category}
+                  </p>
+                </div>
+                <div className="flex items-center gap-3 shrink-0">
+                  <p className="text-sm font-bold text-red-600 tabular-nums">{formatNaira(exp.amount)}</p>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setEditing(exp);
+                      setModalOpen(true);
+                    }}
+                    className="p-1.5 text-slate-400 hover:text-slate-700 hover:bg-slate-100 rounded-lg"
+                  >
+                    <Edit3 className="w-4 h-4" />
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      onDeleteClick('Delete Expense', `Delete ${exp.category} expense of ${formatNaira(exp.amount)}?`, async () => {
+                        await deleteExpense(businessId, exp.id);
+                        await onSaved();
+                        showToast('Expense deleted', 'success');
+                      })
+                    }
+                    className="p-1.5 text-slate-400 hover:text-red-600 hover:bg-red-50 rounded-lg"
+                  >
+                    <Trash2 className="w-4 h-4" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
+      {modalOpen && (
+        <ExpenseModal
+          businessId={businessId}
+          expense={editing}
+          onClose={() => setModalOpen(false)}
+          onSaved={async () => {
+            setModalOpen(false);
+            await onSaved();
+            showToast(editing ? 'Expense updated' : 'Expense recorded', 'success');
+          }}
+          showToast={showToast}
+        />
+      )}
+    </div>
+  );
+}
+
+function ExpenseModal({
+  businessId,
+  expense,
+  onClose,
+  onSaved,
+  showToast
+}: {
+  businessId: string;
+  expense: Expense | null;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+  showToast: (msg: string, type?: 'success' | 'error') => void;
+}) {
+  const [category, setCategory] = useState<ExpenseCategory>(expense?.category || 'Transportation');
+  const [amount, setAmount] = useState(expense ? String(expense.amount) : '');
+  const [description, setDescription] = useState(expense?.description || '');
+  const [expenseDate, setExpenseDate] = useState(expense?.expenseDate || new Date().toISOString().split('T')[0]);
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await saveExpense(businessId, {
+        id: expense?.id,
+        category,
+        amount: Number(amount),
+        description,
+        expenseDate
+      });
+      await onSaved();
+    } catch (err) {
+      showToast(extractFirebaseErrorMessage(err), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl shadow-xl overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
+          <h4 className="text-base font-bold text-slate-900">{expense ? 'Edit Expense' : 'Record Expense'}</h4>
+          <button type="button" onClick={onClose} className="p-1.5 rounded-lg text-slate-400 hover:bg-slate-100">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+        <form onSubmit={handleSubmit} className="p-5 space-y-4">
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Category</label>
+            <select
+              value={category}
+              onChange={(e) => setCategory(e.target.value as ExpenseCategory)}
+              className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl bg-white"
+            >
+              {EXPENSE_CATEGORIES.map((c) => (
+                <option key={c} value={c}>
+                  {c}
+                </option>
+              ))}
+            </select>
+          </div>
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Amount (₦) *</label>
+              <input
+                type="number"
+                required
+                min="1"
+                step="any"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+                className="w-full px-3 py-2.5 text-sm font-bold tabular-nums border border-slate-300 rounded-xl"
+              />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Date</label>
+              <input
+                type="date"
+                value={expenseDate}
+                onChange={(e) => setExpenseDate(e.target.value)}
+                className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl"
+              />
+            </div>
+          </div>
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Description</label>
+            <input
+              type="text"
+              value={description}
+              onChange={(e) => setDescription(e.target.value)}
+              placeholder="e.g. Fuel for shop generator"
+              className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl"
+            />
+          </div>
+          <div className="flex gap-2.5 pt-2">
+            <button type="button" onClick={onClose} className="flex-1 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold">
+              Cancel
+            </button>
+            <button
+              type="submit"
+              disabled={saving}
+              className="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50"
+            >
+              {saving ? 'Saving…' : 'Save Expense'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// ==================== SUPPLIERS TAB ====================
+export function SuppliersTab({
+  suppliers,
+  supplierPurchases,
+  supplierPayments,
+  products,
+  businessId,
+  onDataChanged,
+  showToast
+}: {
+  suppliers: Supplier[];
+  supplierPurchases: SupplierPurchase[];
+  supplierPayments: SupplierPayment[];
+  products: Product[];
+  businessId: string;
+  onDataChanged: () => Promise<void>;
+  showToast: (msg: string, type?: 'success' | 'error') => void;
+}) {
+  const [showSupplierForm, setShowSupplierForm] = useState(false);
+  const [editingSupplier, setEditingSupplier] = useState<Supplier | null>(null);
+  const [purchaseSupplier, setPurchaseSupplier] = useState<Supplier | null>(null);
+  const [paySupplier, setPaySupplier] = useState<Supplier | null>(null);
+  const [selectedSupplierId, setSelectedSupplierId] = useState<string | null>(null);
+
+  const selected = suppliers.find((s) => s.id === selectedSupplierId) || null;
+  const totalPayable = suppliers.reduce((sum, s) => sum + s.outstandingBalance, 0);
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h3 className="text-base font-bold text-slate-900">Suppliers & Payables</h3>
+          <p className="text-xs text-slate-500">Manage wholesale contacts, restock invoices, and balances you owe</p>
+        </div>
+        <button
+          type="button"
+          onClick={() => {
+            setEditingSupplier(null);
+            setShowSupplierForm(true);
+          }}
+          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700"
+        >
+          <Plus className="w-4 h-4" />
+          Add Supplier
+        </button>
+      </div>
+
+      <div className="grid grid-cols-2 gap-3.5">
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Total Suppliers</p>
+          <p className="text-2xl font-bold text-slate-900 tabular-nums mt-1">{suppliers.length}</p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Outstanding Payables</p>
+          <p className="text-2xl font-bold text-amber-600 tabular-nums mt-1">{formatNaira(totalPayable)}</p>
+        </div>
+      </div>
+
+      {suppliers.length === 0 ? (
+        <div className="bg-white border border-dashed border-slate-300 rounded-2xl p-10 text-center space-y-2">
+          <Truck className="w-8 h-8 text-slate-300 mx-auto" />
+          <p className="text-sm font-bold text-slate-900">No suppliers added yet</p>
+          <p className="text-xs text-slate-500">Add your distributors or wholesalers to log restocks and track credit balances.</p>
+        </div>
+      ) : (
+        <div className="grid grid-cols-1 md:grid-cols-2 gap-3.5">
+          {suppliers.map((sup) => (
+            <div key={sup.id} className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+              <div className="flex items-start justify-between gap-2">
+                <button
+                  type="button"
+                  onClick={() => setSelectedSupplierId(sup.id)}
+                  className="text-left min-w-0 flex-1"
+                >
+                  <h4 className="text-sm font-bold text-slate-900 truncate">{sup.name}</h4>
+                  <div className="flex flex-wrap gap-3 text-xs text-slate-500 mt-1">
+                    {sup.phone && (
+                      <span className="inline-flex items-center gap-1">
+                        <Phone className="w-3 h-3" />
+                        {sup.phone}
+                      </span>
+                    )}
+                    {sup.email && (
+                      <span className="inline-flex items-center gap-1 truncate max-w-[160px]">
+                        <Mail className="w-3 h-3" />
+                        {sup.email}
+                      </span>
+                    )}
+                    {sup.address && (
+                      <span className="inline-flex items-center gap-1 truncate max-w-[160px]">
+                        <MapPin className="w-3 h-3" />
+                        {sup.address}
+                      </span>
+                    )}
+                  </div>
+                </button>
+                <div className="text-right shrink-0">
+                  <p className="text-[11px] text-slate-500">Balance Due</p>
+                  <p
+                    className={`text-base font-bold tabular-nums ${
+                      sup.outstandingBalance > 0 ? 'text-red-600' : 'text-emerald-600'
+                    }`}
+                  >
+                    {formatNaira(sup.outstandingBalance)}
+                  </p>
+                </div>
+              </div>
+              <div className="flex flex-wrap gap-2 pt-2 border-t border-slate-100">
+                <button
+                  type="button"
+                  onClick={() => setPurchaseSupplier(sup)}
+                  className="flex-1 py-2 px-3 rounded-lg bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800"
+                >
+                  Log Purchase
+                </button>
+                {sup.outstandingBalance > 0 && (
+                  <button
+                    type="button"
+                    onClick={() => setPaySupplier(sup)}
+                    className="flex-1 py-2 px-3 rounded-lg bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700"
+                  >
+                    Pay Balance
+                  </button>
+                )}
+                <button
+                  type="button"
+                  onClick={() => {
+                    setEditingSupplier(sup);
+                    setShowSupplierForm(true);
+                  }}
+                  className="p-2 rounded-lg border border-slate-200 text-slate-500 hover:bg-slate-50"
+                >
+                  <Edit3 className="w-3.5 h-3.5" />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+
+      {/* Supplier History Drawer */}
+      {selected && (
+        <div className="fixed inset-0 z-50 bg-slate-900/50 flex justify-end">
+          <div className="bg-white w-full max-w-md h-full overflow-y-auto shadow-2xl p-5 space-y-5">
+            <div className="flex items-center justify-between border-b border-slate-200 pb-3">
+              <div>
+                <h4 className="text-base font-bold text-slate-900">{selected.name}</h4>
+                <p className="text-xs text-slate-500">Outstanding: {formatNaira(selected.outstandingBalance)}</p>
+              </div>
+              <button type="button" onClick={() => setSelectedSupplierId(null)} className="p-1.5 rounded-lg hover:bg-slate-100">
+                <X className="w-5 h-5" />
+              </button>
+            </div>
+            <div>
+              <h5 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Purchases</h5>
+              <div className="space-y-2">
+                {supplierPurchases.filter((p) => p.supplierId === selected.id).map((p) => (
+                  <div key={p.id} className="p-3 border border-slate-200 rounded-xl flex justify-between text-xs">
+                    <div>
+                      <p className="font-semibold text-slate-900">{p.note || 'Restock invoice'}</p>
+                      <p className="text-slate-400">{p.purchaseDate}</p>
+                    </div>
+                    <div className="text-right tabular-nums">
+                      <p className="font-bold text-slate-900">{formatNaira(p.totalAmount)}</p>
+                      <p className="text-red-600">Due: {formatNaira(p.balanceDue)}</p>
+                    </div>
+                  </div>
+                ))}
+                {supplierPurchases.filter((p) => p.supplierId === selected.id).length === 0 && (
+                  <p className="text-xs text-slate-500">No purchases logged yet.</p>
+                )}
+              </div>
+            </div>
+            <div>
+              <h5 className="text-xs font-bold uppercase tracking-wider text-slate-400 mb-2">Payments</h5>
+              <div className="space-y-2">
+                {supplierPayments.filter((p) => p.supplierId === selected.id).map((p) => (
+                  <div key={p.id} className="p-3 border border-slate-200 rounded-xl flex justify-between text-xs">
+                    <div>
+                      <p className="font-semibold text-emerald-700">+{formatNaira(p.amount)}</p>
+                      <p className="text-slate-400">{p.paymentMethod} • {p.paymentDate}</p>
+                    </div>
+                    <Banknote className="w-4 h-4 text-emerald-500" />
+                  </div>
+                ))}
+                {supplierPayments.filter((p) => p.supplierId === selected.id).length === 0 && (
+                  <p className="text-xs text-slate-500">No payments logged yet.</p>
+                )}
+              </div>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {showSupplierForm && (
+        <SupplierFormModal
+          businessId={businessId}
+          supplier={editingSupplier}
+          onClose={() => setShowSupplierForm(false)}
+          onSaved={async () => {
+            setShowSupplierForm(false);
+            await onDataChanged();
+            showToast(editingSupplier ? 'Supplier updated' : 'Supplier added', 'success');
+          }}
+          showToast={showToast}
+        />
+      )}
+
+      {purchaseSupplier && (
+        <SupplierPurchaseModal
+          businessId={businessId}
+          supplier={purchaseSupplier}
+          products={products}
+          onClose={() => setPurchaseSupplier(null)}
+          onSaved={async () => {
+            setPurchaseSupplier(null);
+            await onDataChanged();
+            showToast('Purchase recorded', 'success');
+          }}
+          showToast={showToast}
+        />
+      )}
+
+      {paySupplier && (
+        <SupplierPaymentModal
+          businessId={businessId}
+          supplier={paySupplier}
+          onClose={() => setPaySupplier(null)}
+          onSaved={async () => {
+            setPaySupplier(null);
+            await onDataChanged();
+            showToast('Supplier payment recorded', 'success');
+          }}
+          showToast={showToast}
+        />
+      )}
+    </div>
+  );
+}
+
+function SupplierFormModal({
+  businessId,
+  supplier,
+  onClose,
+  onSaved,
+  showToast
+}: {
+  businessId: string;
+  supplier: Supplier | null;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+  showToast: (msg: string, type?: 'success' | 'error') => void;
+}) {
+  const [name, setName] = useState(supplier?.name || '');
+  const [phone, setPhone] = useState(supplier?.phone || '');
+  const [email, setEmail] = useState(supplier?.email || '');
+  const [address, setAddress] = useState(supplier?.address || '');
+  const [outstandingBalance, setOutstandingBalance] = useState(String(supplier?.outstandingBalance ?? 0));
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await saveSupplier(businessId, {
+        id: supplier?.id,
+        name,
+        phone,
+        email,
+        address,
+        outstandingBalance: Number(outstandingBalance || 0)
+      });
+      await onSaved();
+    } catch (err) {
+      showToast(extractFirebaseErrorMessage(err), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl shadow-xl overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
+          <h4 className="text-base font-bold text-slate-900">{supplier ? 'Edit Supplier' : 'Add Supplier'}</h4>
+          <button type="button" onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100">
+            <X className="w-5 h-5" />
+          </button>
+        </div>
+        <form onSubmit={handleSubmit} className="p-5 space-y-3.5">
+          <input required value={name} onChange={(e) => setName(e.target.value)} placeholder="Supplier Name *" className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl" />
+          <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Phone Number" className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl" />
+          <input type="email" value={email} onChange={(e) => setEmail(e.target.value)} placeholder="Email Address" className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl" />
+          <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Market / Warehouse Address" className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl" />
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Opening Balance Owed (₦)</label>
+            <input type="number" min="0" step="any" value={outstandingBalance} onChange={(e) => setOutstandingBalance(e.target.value)} className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl" />
+          </div>
+          <div className="flex gap-2.5 pt-2">
+            <button type="button" onClick={onClose} className="flex-1 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold">Cancel</button>
+            <button type="submit" disabled={saving} className="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700">
+              {saving ? 'Saving…' : 'Save Supplier'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function SupplierPurchaseModal({
+  businessId,
+  supplier,
+  products,
+  onClose,
+  onSaved,
+  showToast
+}: {
+  businessId: string;
+  supplier: Supplier;
+  products: Product[];
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+  showToast: (msg: string, type?: 'success' | 'error') => void;
+}) {
+  const [totalAmount, setTotalAmount] = useState('');
+  const [amountPaid, setAmountPaid] = useState('');
+  const [productId, setProductId] = useState('');
+  const [restockQty, setRestockQty] = useState('');
+  const [note, setNote] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const product = products.find((p) => p.id === productId) || null;
+      await recordSupplierPurchase(businessId, {
+        supplier,
+        totalAmount: Number(totalAmount),
+        amountPaid: Number(amountPaid || 0),
+        note,
+        product,
+        restockQty: Number(restockQty || 0)
+      });
+      await onSaved();
+    } catch (err) {
+      showToast(extractFirebaseErrorMessage(err), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl shadow-xl overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
+          <h4 className="text-base font-bold text-slate-900">Purchase from {supplier.name}</h4>
+          <button type="button" onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100"><X className="w-5 h-5" /></button>
+        </div>
+        <form onSubmit={handleSubmit} className="p-5 space-y-3.5">
+          <div className="grid grid-cols-2 gap-3">
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">Total Invoice (₦) *</label>
+              <input type="number" required min="1" step="any" value={totalAmount} onChange={(e) => setTotalAmount(e.target.value)} className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl" />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-600 mb-1">Amount Paid (₦)</label>
+              <input type="number" min="0" step="any" value={amountPaid} onChange={(e) => setAmountPaid(e.target.value)} className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl" />
+            </div>
+          </div>
+          {products.length > 0 && (
+            <div className="grid grid-cols-3 gap-2">
+              <div className="col-span-2">
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Link Product (Optional)</label>
+                <select value={productId} onChange={(e) => setProductId(e.target.value)} className="w-full px-2.5 py-2.5 text-xs border border-slate-300 rounded-xl bg-white">
+                  <option value="">No restock link</option>
+                  {products.map((p) => (
+                    <option key={p.id} value={p.id}>{p.name}</option>
+                  ))}
+                </select>
+              </div>
+              <div>
+                <label className="block text-xs font-semibold text-slate-600 mb-1">Qty</label>
+                <input type="number" min="0" value={restockQty} onChange={(e) => setRestockQty(e.target.value)} placeholder="0" className="w-full px-3 py-2.5 text-xs border border-slate-300 rounded-xl" />
+              </div>
+            </div>
+          )}
+          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Note / Invoice ref" className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl" />
+          <div className="flex gap-2.5 pt-2">
+            <button type="button" onClick={onClose} className="flex-1 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold">Cancel</button>
+            <button type="submit" disabled={saving} className="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700">
+              {saving ? 'Saving…' : 'Log Purchase'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+function SupplierPaymentModal({
+  businessId,
+  supplier,
+  onClose,
+  onSaved,
+  showToast
+}: {
+  businessId: string;
+  supplier: Supplier;
+  onClose: () => void;
+  onSaved: () => Promise<void>;
+  showToast: (msg: string, type?: 'success' | 'error') => void;
+}) {
+  const [amount, setAmount] = useState(String(supplier.outstandingBalance));
+  const [method, setMethod] = useState<RepaymentMethod>('Bank Transfer');
+  const [note, setNote] = useState('');
+  const [saving, setSaving] = useState(false);
+
+  const handleSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      await recordSupplierPayment(businessId, {
+        supplier,
+        amount: Number(amount),
+        paymentMethod: method,
+        note
+      });
+      await onSaved();
+    } catch (err) {
+      showToast(extractFirebaseErrorMessage(err), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  return (
+    <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="bg-white w-full sm:max-w-md rounded-t-2xl sm:rounded-2xl shadow-xl overflow-hidden">
+        <div className="flex items-center justify-between px-5 py-4 border-b border-slate-200">
+          <h4 className="text-base font-bold text-slate-900">Pay {supplier.name}</h4>
+          <button type="button" onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100"><X className="w-5 h-5" /></button>
+        </div>
+        <form onSubmit={handleSubmit} className="p-5 space-y-3.5">
+          <div>
+            <label className="block text-xs font-semibold text-slate-600 mb-1">Amount (₦) — Owed {formatNaira(supplier.outstandingBalance)}</label>
+            <input type="number" required min="1" step="any" value={amount} onChange={(e) => setAmount(e.target.value)} className="w-full px-3 py-2.5 text-sm font-bold border border-slate-300 rounded-xl" />
+          </div>
+          <select value={method} onChange={(e) => setMethod(e.target.value as RepaymentMethod)} className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl bg-white">
+            <option value="Bank Transfer">Bank Transfer</option>
+            <option value="Cash">Cash</option>
+            <option value="POS">POS</option>
+          </select>
+          <input value={note} onChange={(e) => setNote(e.target.value)} placeholder="Payment note" className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl" />
+          <div className="flex gap-2.5 pt-2">
+            <button type="button" onClick={onClose} className="flex-1 py-2.5 rounded-xl border border-slate-300 text-sm font-semibold">Cancel</button>
+            <button type="submit" disabled={saving} className="flex-1 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700">
+              {saving ? 'Paying…' : 'Record Payment'}
+            </button>
+          </div>
+        </form>
+      </div>
+    </div>
+  );
+}
+
+// ==================== REPORTS TAB ====================
+export function ReportsTab({
+  business,
+  sales,
+  saleItems,
+  expenses,
+  products,
+  privacyLocked = false,
+  onUnlocked,
+  onOpenDailyClosing,
+  onAdjustProduct
+}: {
+  business: Business;
+  sales: Sale[];
+  saleItems: SaleItem[];
+  expenses: Expense[];
+  products: Product[];
+  privacyLocked?: boolean;
+  onUnlocked?: () => void;
+  onOpenDailyClosing?: () => void;
+  onAdjustProduct?: (p: Product) => void;
+}) {
+  const [dateRange, setDateRange] = useState<'today' | '7days' | 'month' | 'all'>('month');
+
+  const isInRange = (iso: string) => {
+    if (dateRange === 'all') return true;
+    const now = new Date();
+    const d = new Date(iso);
+    if (dateRange === 'today') return iso.slice(0, 10) === now.toISOString().slice(0, 10);
+    if (dateRange === '7days') return d >= new Date(now.getTime() - 7 * 86400000);
+    return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
+  };
+
+  const activeSales = useMemo(() => sales.filter((s) => s.status !== 'voided'), [sales]);
+  const activeSaleIds = useMemo(() => new Set(activeSales.map((s) => s.id)), [activeSales]);
+
+  const filteredSales = useMemo(() => activeSales.filter((s) => isInRange(s.createdAt)), [activeSales, dateRange]);
+  const filteredExpenses = useMemo(
+    () => expenses.filter((e) => isInRange(e.expenseDate || e.createdAt)),
+    [expenses, dateRange]
+  );
+  const filteredSaleIds = useMemo(() => new Set(filteredSales.map((s) => s.id)), [filteredSales]);
+
+  const revenue = filteredSales.reduce((sum, s) => sum + s.totalAmount, 0);
+  const cogs = saleItems
+    .filter((i) => filteredSaleIds.has(i.saleId))
+    .reduce((sum, i) => sum + i.unitCostSnapshot * i.quantity, 0);
+  const grossProfit = revenue - cogs;
+  const totalExpenses = filteredExpenses.reduce((sum, e) => sum + e.amount, 0);
+  const netProfit = grossProfit - totalExpenses;
+  const inventoryValuation = products.reduce((sum, p) => sum + p.quantity * p.purchaseCost, 0);
+
+  // 30-day Dead Stock insights (in-stock items with zero active sales in last 30 days)
+  const deadStockProducts = useMemo(() => {
+    const cutoff = Date.now() - 30 * 86400000;
+    const saleDateById = new Map<string, number>();
+    for (const s of activeSales) {
+      saleDateById.set(s.id, new Date(s.createdAt).getTime());
+    }
+    const lastSaleByProduct = new Map<string, number>();
+    for (const item of saleItems) {
+      if (!activeSaleIds.has(item.saleId)) continue;
+      const t = saleDateById.get(item.saleId) || 0;
+      if (t > (lastSaleByProduct.get(item.productId) || 0)) {
+        lastSaleByProduct.set(item.productId, t);
+      }
+    }
+    return products
+      .filter((p) => p.quantity > 0 && (lastSaleByProduct.get(p.id) || 0) < cutoff)
+      .map((p) => {
+        const lastSoldAt = lastSaleByProduct.get(p.id) || 0;
+        const daysSince = lastSoldAt ? Math.floor((Date.now() - lastSoldAt) / 86400000) : null;
+        return {
+          product: p,
+          cashTiedUp: p.quantity * p.purchaseCost,
+          daysSince
+        };
+      })
+      .sort((a, b) => b.cashTiedUp - a.cashTiedUp);
+  }, [products, activeSales, activeSaleIds, saleItems]);
+
+  // Top Profit Margin products
+  const topMarginProducts = useMemo(() => {
+    return products
+      .filter((p) => p.sellingPrice > 0)
+      .map((p) => {
+        const unitProfit = p.sellingPrice - p.purchaseCost;
+        const marginPct = (unitProfit / p.sellingPrice) * 100;
+        return {
+          product: p,
+          unitProfit,
+          marginPct,
+          potentialProfit: unitProfit * Math.max(0, p.quantity)
+        };
+      })
+      .sort((a, b) => b.marginPct - a.marginPct)
+      .slice(0, 6);
+  }, [products]);
+
+  const barData = useMemo(() => {
+    const map = new Map<string, { label: string; revenue: number; profit: number }>();
+    for (const s of filteredSales) {
+      const key = s.createdAt.slice(0, 10);
+      const prev = map.get(key) || { label: key.slice(5), revenue: 0, profit: 0 };
+      prev.revenue += s.totalAmount;
+      prev.profit += s.totalAmount - s.totalCost;
+      map.set(key, prev);
+    }
+    return Array.from(map.entries())
+      .sort(([a], [b]) => a.localeCompare(b))
+      .map(([, val]) => val);
+  }, [filteredSales]);
+
+  const expensePieData = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const e of filteredExpenses) {
+      map.set(e.category, (map.get(e.category) || 0) + e.amount);
+    }
+    return Array.from(map.entries()).map(([name, value]) => ({ name, value }));
+  }, [filteredExpenses]);
+
+  const exportCsv = () => {
+    const rows: (string | number)[][] = [
+      ['Receipt Number', 'Customer Name', 'Payment Method', 'Revenue (NGN)', 'COGS (NGN)', 'Gross Profit (NGN)', 'Balance Due (NGN)', 'Date'],
+      ...filteredSales.map((s) => [
+        s.receiptNumber,
+        s.customerName,
+        s.paymentMethod,
+        s.totalAmount,
+        s.totalCost,
+        s.totalAmount - s.totalCost,
+        s.balanceDue,
+        s.createdAt
+      ])
+    ];
+    const csv = rows.map((r) => r.map((c) => `"${String(c ?? '').replace(/"/g, '""')}"`).join(',')).join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = `stockpilot_report_${dateRange}.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  };
+
+  if (privacyLocked && business.privacyPinHash) {
+    return (
+      <PinUnlockGate
+        title="Financial Reports Locked"
+        description="Enter your 4-digit owner PIN to view profits, expenses, dead stock, and margin reports."
+        businessId={business.id}
+        pinHash={business.privacyPinHash}
+        onUnlocked={() => onUnlocked?.()}
+      />
+    );
+  }
+
+  return (
+    <div className="space-y-5">
+      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div>
+          <h3 className="text-base font-bold text-slate-900">Financial Reports</h3>
+          <p className="text-xs text-slate-500">Exact profit formulas computed from your live cloud sales and expenses</p>
+        </div>
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+            {[
+              { id: 'today', label: 'Today' },
+              { id: '7days', label: '7D' },
+              { id: 'month', label: 'Month' },
+              { id: 'all', label: 'All' }
+            ].map((opt) => (
+              <button
+                key={opt.id}
+                type="button"
+                onClick={() => setDateRange(opt.id as 'today' | '7days' | 'month' | 'all')}
+                className={`px-3 py-1.5 text-xs font-semibold rounded-lg ${
+                  dateRange === opt.id ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                }`}
+              >
+                {opt.label}
+              </button>
+            ))}
+          </div>
+          {onOpenDailyClosing && (
+            <button
+              type="button"
+              onClick={onOpenDailyClosing}
+              className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700"
+            >
+              <Wallet className="w-3.5 h-3.5" />
+              Daily Close (WA)
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={exportCsv}
+            className="inline-flex items-center gap-1.5 px-3 py-2 rounded-xl border border-slate-200 bg-white text-xs font-semibold hover:bg-slate-50"
+          >
+            <Download className="w-3.5 h-3.5" />
+            Export CSV
+          </button>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-2 lg:grid-cols-3 gap-3">
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Revenue</p>
+          <p className="text-xl font-bold text-slate-900 tabular-nums mt-1">{formatNaira(revenue)}</p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">COGS</p>
+          <p className="text-xl font-bold text-slate-700 tabular-nums mt-1">{formatNaira(cogs)}</p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Gross Profit</p>
+          <p className="text-xl font-bold text-emerald-700 tabular-nums mt-1">{formatNaira(grossProfit)}</p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Expenses</p>
+          <p className="text-xl font-bold text-red-600 tabular-nums mt-1">{formatNaira(totalExpenses)}</p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Net Profit</p>
+          <p className={`text-xl font-bold tabular-nums mt-1 ${netProfit >= 0 ? 'text-emerald-600' : 'text-red-600'}`}>
+            {formatNaira(netProfit)}
+          </p>
+        </div>
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <p className="text-xs text-slate-500">Stock Valuation</p>
+          <p className="text-xl font-bold text-slate-900 tabular-nums mt-1">{formatNaira(inventoryValuation)}</p>
+        </div>
+      </div>
+
+      <div className="grid grid-cols-1 lg:grid-cols-3 gap-4">
+        <div className="lg:col-span-2 bg-white border border-slate-200 rounded-xl p-4">
+          <h4 className="text-sm font-bold text-slate-900 mb-3">Revenue vs Gross Profit</h4>
+          {barData.length === 0 ? (
+            <div className="h-56 flex items-center justify-center text-xs text-slate-400">
+              Record sales to view performance chart.
+            </div>
+          ) : (
+            <div className="h-56">
+              <ResponsiveContainer width="100%" height="100%">
+                <BarChart data={barData}>
+                  <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
+                  <XAxis dataKey="label" tick={{ fontSize: 11 }} />
+                  <YAxis tick={{ fontSize: 11 }} />
+                  <Tooltip formatter={(val: unknown) => formatNaira(Number(val))} />
+                  <Bar dataKey="revenue" name="Revenue" fill="#0F172A" radius={[4, 4, 0, 0]} />
+                  <Bar dataKey="profit" name="Gross Profit" fill="#16A34A" radius={[4, 4, 0, 0]} />
+                </BarChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-4">
+          <h4 className="text-sm font-bold text-slate-900 mb-3">Expenses Breakdown</h4>
+          {expensePieData.length === 0 ? (
+            <div className="h-56 flex items-center justify-center text-xs text-slate-400">
+              No expenses in this period.
+            </div>
+          ) : (
+            <div className="h-56">
+              <ResponsiveContainer width="100%" height="100%">
+                <PieChart>
+                  <Pie data={expensePieData} dataKey="value" nameKey="name" innerRadius={42} outerRadius={72} paddingAngle={2}>
+                    {expensePieData.map((entry, idx) => (
+                      <Cell key={entry.name} fill={EXPENSE_COLORS[idx % EXPENSE_COLORS.length]} />
+                    ))}
+                  </Pie>
+                  <Tooltip formatter={(val: unknown) => formatNaira(Number(val))} />
+                </PieChart>
+              </ResponsiveContainer>
+            </div>
+          )}
+        </div>
+      </div>
+      {/* 30-Day Dead Stock & Top Margin Insights */}
+      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <div className="w-8 h-8 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center">
+                <PackageX className="w-4 h-4" />
+              </div>
+              <div>
+                <h4 className="text-sm font-bold text-slate-900">30-Day Dead Stock</h4>
+                <p className="text-[11px] text-slate-500">In-stock items with zero sales in the last 30 days</p>
+              </div>
+            </div>
+            <span className="text-xs font-extrabold text-amber-700 tabular-nums shrink-0">
+              {deadStockProducts.length}
+            </span>
+          </div>
+          {deadStockProducts.length === 0 ? (
+            <p className="text-xs text-slate-500 py-4 text-center">No slow-moving stock — every product sold recently or is empty.</p>
+          ) : (
+            <>
+              <div className="px-3 py-2 rounded-lg bg-amber-50 border border-amber-200 flex items-center justify-between text-xs">
+                <span className="text-amber-800 font-medium">Cash tied up in dead stock</span>
+                <span className="font-extrabold text-amber-900 tabular-nums">
+                  {formatNaira(deadStockProducts.reduce((s, d) => s + d.cashTiedUp, 0))}
+                </span>
+              </div>
+              <div className="divide-y divide-slate-100 max-h-64 overflow-y-auto">
+                {deadStockProducts.slice(0, 8).map((d) => (
+                  <div key={d.product.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                    <div className="min-w-0">
+                      <p className="font-bold text-slate-900 truncate">{d.product.name}</p>
+                      <p className="text-[11px] text-slate-500">
+                        {formatStockDisplay(d.product)} • {d.daysSince !== null ? `Last sold ${d.daysSince}d ago` : 'Never sold yet'}
+                      </p>
+                    </div>
+                    <div className="flex items-center gap-2 shrink-0">
+                      <span className="font-bold text-amber-700 tabular-nums">{formatNaira(d.cashTiedUp)}</span>
+                      {onAdjustProduct && (
+                        <button
+                          type="button"
+                          onClick={() => onAdjustProduct(d.product)}
+                          className="px-2 py-1 rounded-md border border-slate-200 text-[10px] font-semibold hover:bg-slate-50"
+                        >
+                          Adjust
+                        </button>
+                      )}
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </>
+          )}
+        </div>
+
+        <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
+          <div className="flex items-center gap-2">
+            <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center">
+              <TrendingUp className="w-4 h-4" />
+            </div>
+            <div>
+              <h4 className="text-sm font-bold text-slate-900">Top Profit Margin Products</h4>
+              <p className="text-[11px] text-slate-500">Highest % profit per item sold</p>
+            </div>
+          </div>
+          {topMarginProducts.length === 0 ? (
+            <p className="text-xs text-slate-500 py-4 text-center">Add products with cost &amp; selling prices to see margins.</p>
+          ) : (
+            <div className="divide-y divide-slate-100 max-h-72 overflow-y-auto">
+              {topMarginProducts.map((m) => (
+                <div key={m.product.id} className="py-2.5 flex items-center justify-between gap-2 text-xs">
+                  <div className="min-w-0">
+                    <p className="font-bold text-slate-900 truncate">{m.product.name}</p>
+                    <p className="text-[11px] text-slate-500 tabular-nums">
+                      Cost {formatNaira(m.product.purchaseCost)} → Sell {formatNaira(m.product.sellingPrice)}
+                    </p>
+                  </div>
+                  <div className="text-right shrink-0 tabular-nums">
+                    <p className={`font-extrabold ${m.marginPct >= 25 ? 'text-emerald-700' : m.marginPct >= 0 ? 'text-slate-900' : 'text-red-600'}`}>
+                      {m.marginPct.toFixed(1)}%
+                    </p>
+                    <p className="text-[10px] text-slate-500">+{formatNaira(m.unitProfit)} / pc</p>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ==================== DOCS & RESEARCH TAB ====================
+export function AiAdvisorTab({
+  businessId,
+  onProductsImported,
+  showToast
+}: {
+  businessId: string;
+  onProductsImported: () => Promise<void>;
+  showToast: (msg: string, type?: 'success' | 'error') => void;
+}) {
+  const [selectedFile, setSelectedFile] = useState<File | null>(null);
+  const [prompt, setPrompt] = useState('Extract every product with purchase cost, selling price, and quantity.');
+  const [docLoading, setDocLoading] = useState(false);
+  const [docResult, setDocResult] = useState<string | null>(null);
+  const [extractedProducts, setExtractedProducts] = useState<any[]>([]);
+  const [importing, setImporting] = useState(false);
+
+  const [researchQuery, setResearchQuery] = useState('');
+  const [researchLoading, setResearchLoading] = useState(false);
+  const [researchStatus, setResearchStatus] = useState('');
+  const [researchReport, setResearchReport] = useState('');
+  const [citations, setCitations] = useState<any[]>([]);
+
+  const handleAnalyze = async (extractMode: boolean) => {
+    if (!selectedFile) {
+      showToast('Please select a file first.', 'error');
+      return;
+    }
+    setDocLoading(true);
+    setDocResult(null);
+    setExtractedProducts([]);
+    try {
+      const base64 = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => {
+          const result = String(reader.result || '');
+          resolve(result.includes(',') ? result.split(',')[1] : result);
+        };
+        reader.onerror = () => reject(new Error('Failed to read file'));
+        reader.readAsDataURL(selectedFile);
+      });
+
+      const res = await fetch('/api/gemini/analyze-document', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          fileName: selectedFile.name,
+          mimeType: selectedFile.type || 'application/octet-stream',
+          fileData: base64,
+          prompt,
+          extractProducts: extractMode
+        })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Document analysis failed');
+      if (extractMode && Array.isArray(data.extractedProducts)) {
+        setExtractedProducts(data.extractedProducts);
+        setDocResult(
+          data.analysis ||
+            `Extracted ${data.extractedProducts.length} products ready to import into your cloud inventory.`
+        );
+      } else {
+        setDocResult(data.analysis || 'Analysis complete.');
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Error analyzing file', 'error');
+    } finally {
+      setDocLoading(false);
+    }
+  };
+
+  const handleImportExtracted = async () => {
+    if (!extractedProducts.length) return;
+    setImporting(true);
+    try {
+      const count = await bulkImportProducts(businessId, extractedProducts);
+      setExtractedProducts([]);
+      await onProductsImported();
+      showToast(`Saved ${count} products to your cloud inventory!`, 'success');
+    } catch (err) {
+      showToast(extractFirebaseErrorMessage(err), 'error');
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  const handleDeepResearch = async () => {
+    if (!researchQuery.trim()) return;
+    setResearchLoading(true);
+    setResearchReport('');
+    setCitations([]);
+    setResearchStatus('Starting market research…');
+    try {
+      const res = await fetch('/api/gemini/deep-research', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ topic: researchQuery })
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || 'Unable to start research');
+      const id = data.interactionId;
+      for (let i = 0; i < 40; i++) {
+        await new Promise((r) => setTimeout(r, 3000));
+        const pollRes = await fetch(`/api/gemini/deep-research/${id}`);
+        const pollData = await pollRes.json();
+        if (!pollRes.ok) throw new Error(pollData.error || 'Research failed');
+        if (pollData.status === 'failed') {
+          throw new Error(pollData.error?.message || 'Research agent failed');
+        }
+        if (pollData.status === 'completed' || pollData.research) {
+          setResearchReport(pollData.research || 'No findings returned.');
+          setCitations(pollData.citations || []);
+          setResearchStatus('');
+          break;
+        }
+        const latestStep =
+          Array.isArray(pollData.progressSteps) && pollData.progressSteps.length > 0
+            ? pollData.progressSteps[pollData.progressSteps.length - 1]
+            : `Researching… (${i * 3}s)`;
+        setResearchStatus(latestStep);
+      }
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : 'Research failed', 'error');
+      setResearchStatus('');
+    } finally {
+      setResearchLoading(false);
+    }
+  };
+
+  return (
+    <div className="space-y-5">
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
+            <FileText className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">Upload Supplier Invoice or Stock Sheet</h3>
+            <p className="text-xs text-slate-500">PDF, Excel, Word, CSV, or photo — extract products directly into inventory</p>
+          </div>
+        </div>
+
+        <label className="flex flex-col items-center justify-center border-2 border-dashed border-slate-300 rounded-xl p-6 cursor-pointer hover:border-emerald-400 bg-slate-50/50 transition-colors">
+          <Upload className="w-6 h-6 text-slate-400 mb-2" />
+          <span className="text-xs font-semibold text-slate-700">
+            {selectedFile ? selectedFile.name : 'Tap to choose file or take invoice photo'}
+          </span>
+          <input
+            type="file"
+            accept=".pdf,.docx,.xlsx,.pptx,.csv,.txt,image/*"
+            className="hidden"
+            onChange={(e) => setSelectedFile(e.target.files?.[0] || null)}
+          />
+        </label>
+
+        <textarea
+          value={prompt}
+          onChange={(e) => setPrompt(e.target.value)}
+          rows={2}
+          className="w-full px-3 py-2 text-sm border border-slate-300 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500"
+        />
+
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="button"
+            disabled={docLoading || !selectedFile}
+            onClick={() => handleAnalyze(true)}
+            className="flex-1 min-w-[160px] inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700 disabled:opacity-50"
+          >
+            <Sparkles className="w-4 h-4" />
+            {docLoading ? 'Reading file…' : 'Extract Products'}
+          </button>
+          <button
+            type="button"
+            disabled={docLoading || !selectedFile}
+            onClick={() => handleAnalyze(false)}
+            className="flex-1 min-w-[140px] px-4 py-2.5 rounded-xl border border-slate-300 text-slate-700 text-xs font-semibold hover:bg-slate-50 disabled:opacity-50"
+          >
+            Summarize Only
+          </button>
+        </div>
+
+        {docResult && (
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-800 whitespace-pre-wrap">
+            {docResult}
+          </div>
+        )}
+
+        {extractedProducts.length > 0 && (
+          <div className="space-y-3 pt-2">
+            <div className="flex items-center justify-between">
+              <p className="text-xs font-bold text-slate-900">{extractedProducts.length} Products Ready</p>
+              <button
+                type="button"
+                disabled={importing}
+                onClick={handleImportExtracted}
+                className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-semibold hover:bg-emerald-700"
+              >
+                {importing ? 'Importing…' : 'Import All to Cloud'}
+              </button>
+            </div>
+            <div className="max-h-60 overflow-y-auto border border-slate-200 rounded-xl divide-y divide-slate-100">
+              {extractedProducts.map((p, i) => (
+                <div key={i} className="px-3 py-2 flex items-center justify-between text-xs">
+                  <span className="font-semibold text-slate-900">{p.name}</span>
+                  <span className="text-slate-500 tabular-nums">
+                    Qty: {p.quantity || 0} • Cost: {formatNaira(p.purchaseCost || 0)} • Sell: {formatNaira(p.sellingPrice || 0)}
+                  </span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+      </div>
+
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
+        <div className="flex items-center gap-2.5">
+          <div className="w-9 h-9 rounded-xl bg-sky-50 text-sky-700 flex items-center justify-center">
+            <Globe className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">Wholesale Market Research</h3>
+            <p className="text-xs text-slate-500">Research Nigerian supplier pricing, trends, and restock strategies</p>
+          </div>
+        </div>
+        <div className="flex flex-col sm:flex-row gap-2">
+          <input
+            type="text"
+            value={researchQuery}
+            onChange={(e) => setResearchQuery(e.target.value)}
+            placeholder="e.g. Current wholesale price of Indomie carton in Lagos"
+            className="flex-1 px-3 py-2.5 text-sm border border-slate-300 rounded-xl"
+          />
+          <button
+            type="button"
+            disabled={researchLoading || !researchQuery.trim()}
+            onClick={handleDeepResearch}
+            className="px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-semibold hover:bg-slate-800 disabled:opacity-50 whitespace-nowrap"
+          >
+            {researchLoading ? 'Researching…' : 'Run Research'}
+          </button>
+        </div>
+        {researchStatus && (
+          <p className="text-xs text-slate-500 inline-flex items-center gap-1.5">
+            <Clock className="w-3.5 h-3.5 animate-pulse" />
+            {researchStatus}
+          </p>
+        )}
+        {researchReport && (
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 text-xs text-slate-800 whitespace-pre-wrap space-y-3">
+            <div>{researchReport}</div>
+            {citations.length > 0 && (
+              <div className="pt-2 border-t border-slate-200 flex flex-wrap gap-2">
+                {citations.map((c: any, idx: number) => (
+                  <a
+                    key={idx}
+                    href={c.url || c}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="inline-flex items-center gap-1 text-[11px] font-semibold text-emerald-700 hover:underline"
+                  >
+                    <ExternalLink className="w-3 h-3" />
+                    {c.title || `Source ${idx + 1}`}
+                  </a>
+                ))}
+              </div>
+            )}
+          </div>
+        )}
+      </div>
+    </div>
+  );
+}
+
+// ==================== SETTINGS TAB ====================
+export function SettingsTab({
+  business,
+  privacyLocked = false,
+  onUnlocked,
+  onLockNow,
+  onProfileUpdated,
+  showToast
+}: {
+  business: Business;
+  privacyLocked?: boolean;
+  onUnlocked?: () => void;
+  onLockNow?: () => void;
+  onProfileUpdated: (next: Business) => void;
+  showToast: (msg: string, type?: 'success' | 'error') => void;
+}) {
+  const [ownerName, setOwnerName] = useState(business.ownerName);
+  const [name, setName] = useState(business.name);
+  const [businessType, setBusinessType] = useState<BusinessType>(business.businessType);
+  const [phone, setPhone] = useState(business.phone);
+  const [address, setAddress] = useState(business.address);
+  const [plan, setPlan] = useState<PlanType>(business.plan);
+  const [bankName, setBankName] = useState(business.bankName || '');
+  const [accountNumber, setAccountNumber] = useState(business.accountNumber || '');
+  const [accountName, setAccountName] = useState(business.accountName || '');
+  const [saving, setSaving] = useState(false);
+
+  const [newPin, setNewPin] = useState('');
+  const [confirmPin, setConfirmPin] = useState('');
+  const [pinBusy, setPinBusy] = useState(false);
+
+  const handleSave = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setSaving(true);
+    try {
+      const updates = {
+        ownerName,
+        name,
+        businessType,
+        phone,
+        address,
+        plan,
+        bankName,
+        accountNumber,
+        accountName
+      };
+      await updateBusiness(business.id, updates);
+      onProfileUpdated({ ...business, ...updates });
+      showToast('Shop profile & bank details saved to cloud', 'success');
+    } catch (err) {
+      showToast(extractFirebaseErrorMessage(err), 'error');
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const handleSavePin = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (newPin.length !== 4 || newPin !== confirmPin) {
+      showToast('Enter matching 4-digit PIN numbers.', 'error');
+      return;
+    }
+    setPinBusy(true);
+    try {
+      const pinHash = await hashPrivacyPin(business.id, newPin);
+      await updateBusiness(business.id, { privacyPinHash: pinHash });
+      onProfileUpdated({ ...business, privacyPinHash: pinHash });
+      setNewPin('');
+      setConfirmPin('');
+      showToast('Owner privacy PIN saved! Tap Lock anytime to hide costs & profits.', 'success');
+    } catch (err) {
+      showToast(extractFirebaseErrorMessage(err), 'error');
+    } finally {
+      setPinBusy(false);
+    }
+  };
+
+  const handleDisablePin = async () => {
+    setPinBusy(true);
+    try {
+      await updateBusiness(business.id, { privacyPinHash: '' });
+      onProfileUpdated({ ...business, privacyPinHash: '' });
+      showToast('Owner PIN lock turned off.', 'success');
+    } catch (err) {
+      showToast(extractFirebaseErrorMessage(err), 'error');
+    } finally {
+      setPinBusy(false);
+    }
+  };
+
+  if (privacyLocked && business.privacyPinHash) {
+    return (
+      <PinUnlockGate
+        title="Settings Locked"
+        description="Enter your 4-digit owner PIN to edit bank account details, shop info, or PIN lock."
+        businessId={business.id}
+        pinHash={business.privacyPinHash}
+        onUnlocked={() => onUnlocked?.()}
+      />
+    );
+  }
+
+  return (
+    <div className="max-w-2xl space-y-5">
+      <div className="bg-white border border-slate-200 rounded-xl p-5">
+        <div className="flex items-center gap-2.5 mb-4">
+          <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center">
+            <Store className="w-5 h-5" />
+          </div>
+          <div>
+            <h3 className="text-sm font-bold text-slate-900">Business Profile &amp; Bank Details</h3>
+            <p className="text-xs text-slate-500">Signed in as {business.ownerEmail} • Single-owner workspace</p>
+          </div>
+        </div>
+
+        <form onSubmit={handleSave} className="space-y-4">
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Owner Name</label>
+              <input value={ownerName} onChange={(e) => setOwnerName(e.target.value)} required className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl" />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Shop / Business Name</label>
+              <input value={name} onChange={(e) => setName(e.target.value)} required className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl" />
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Business Type</label>
+              <select value={businessType} onChange={(e) => setBusinessType(e.target.value as BusinessType)} className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl bg-white">
+                {BUSINESS_TYPES.map((t) => (
+                  <option key={t} value={t}>{t}</option>
+                ))}
+              </select>
+            </div>
+            <div>
+              <label className="block text-xs font-semibold text-slate-700 mb-1">Shop Phone (printed on receipts)</label>
+              <input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="e.g. 0803 000 0000" className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl" />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-1">Shop Address</label>
+            <input value={address} onChange={(e) => setAddress(e.target.value)} placeholder="Street address, area, city" className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl" />
+          </div>
+
+          <div className="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+            <div className="flex items-center gap-2">
+              <Landmark className="w-4 h-4 text-emerald-700" />
+              <div>
+                <p className="text-xs font-bold text-slate-900">Bank Account for Transfers</p>
+                <p className="text-[11px] text-slate-500">Shown on printed receipts, WhatsApp messages &amp; debt reminders</p>
+              </div>
+            </div>
+            <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <input
+                value={bankName}
+                onChange={(e) => setBankName(e.target.value)}
+                placeholder="Bank (e.g. Moniepoint)"
+                className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+              />
+              <input
+                value={accountNumber}
+                onChange={(e) => setAccountNumber(e.target.value.replace(/\D/g, '').slice(0, 12))}
+                placeholder="10-digit Account No."
+                className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg tabular-nums"
+              />
+              <input
+                value={accountName}
+                onChange={(e) => setAccountName(e.target.value)}
+                placeholder="Account Name"
+                className="px-3 py-2 text-xs bg-white border border-slate-300 rounded-lg"
+              />
+            </div>
+          </div>
+
+          <div>
+            <label className="block text-xs font-semibold text-slate-700 mb-2">Workspace Plan</label>
+            <div className="grid grid-cols-2 sm:grid-cols-4 gap-2">
+              {([
+                { id: 'free', label: 'Free', price: '₦0/mo' },
+                { id: 'starter', label: 'Starter', price: '₦2,000/mo' },
+                { id: 'business', label: 'Business', price: '₦5,000/mo' },
+                { id: 'premium', label: 'Premium', price: '₦10,000/mo' }
+              ] as const).map((p) => (
+                <button
+                  key={p.id}
+                  type="button"
+                  onClick={() => setPlan(p.id)}
+                  className={`p-3 rounded-xl border text-left transition-all ${
+                    plan === p.id
+                      ? 'border-emerald-600 bg-emerald-50 ring-1 ring-emerald-600'
+                      : 'border-slate-200 hover:bg-slate-50'
+                  }`}
+                >
+                  <p className="text-xs font-bold text-slate-900">{p.label}</p>
+                  <p className="text-[11px] text-slate-500 mt-0.5">{p.price}</p>
+                </button>
+              ))}
+            </div>
+          </div>
+
+          <button
+            type="submit"
+            disabled={saving}
+            className="inline-flex items-center gap-2 px-5 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 disabled:opacity-50"
+          >
+            <CheckCircle2 className="w-4 h-4" />
+            {saving ? 'Saving…' : 'Save Changes'}
+          </button>
+        </form>
+      </div>
+
+      {/* Owner Privacy PIN Lock */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-slate-900 text-white flex items-center justify-center">
+              <Lock className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">Owner Privacy PIN (Optional)</h3>
+              <p className="text-xs text-slate-500">
+                {business.privacyPinHash
+                  ? 'Active — hides cost prices, profits, reports & settings when locked'
+                  : 'Protect cost prices, profits & settings when handing your phone to someone'}
+              </p>
+            </div>
+          </div>
+          {business.privacyPinHash && onLockNow && (
+            <button
+              type="button"
+              onClick={onLockNow}
+              className="px-3 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold shrink-0"
+            >
+              Lock Now
+            </button>
+          )}
+        </div>
+
+        <form onSubmit={handleSavePin} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-1">
+          <input
+            type="password"
+            inputMode="numeric"
+            maxLength={4}
+            value={newPin}
+            onChange={(e) => setNewPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+            placeholder={business.privacyPinHash ? 'New 4-digit PIN' : 'Set 4-digit PIN'}
+            className="px-3 py-2 text-xs border border-slate-300 rounded-xl tracking-widest font-bold"
+          />
+          <input
+            type="password"
+            inputMode="numeric"
+            maxLength={4}
+            value={confirmPin}
+            onChange={(e) => setConfirmPin(e.target.value.replace(/\D/g, '').slice(0, 4))}
+            placeholder="Confirm PIN"
+            className="px-3 py-2 text-xs border border-slate-300 rounded-xl tracking-widest font-bold"
+          />
+          <button
+            type="submit"
+            disabled={pinBusy || newPin.length !== 4 || newPin !== confirmPin}
+            className="px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-50"
+          >
+            {pinBusy ? 'Saving…' : business.privacyPinHash ? 'Update PIN' : 'Enable PIN'}
+          </button>
+        </form>
+
+        {business.privacyPinHash && (
+          <button
+            type="button"
+            disabled={pinBusy}
+            onClick={handleDisablePin}
+            className="text-xs font-semibold text-red-600 hover:underline"
+          >
+            Turn off PIN lock
+          </button>
+        )}
+      </div>
+
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
+        <h3 className="text-sm font-bold text-slate-900">Install Phone App, Offline Mode &amp; Auto-Updates</h3>
+        <p className="text-xs text-slate-600">
+          Add StockPilot to your phone home screen so it opens full-screen like a native app. New updates are checked automatically in the background and refreshed for you whenever you&apos;re online.
+        </p>
+        <div className="flex flex-wrap items-center gap-2.5">
+          <div className="w-full sm:w-auto sm:min-w-[180px]">
+            <PWAInstallButton />
+          </div>
+          <CheckUpdatesButton />
+        </div>
+      </div>
+    </div>
+  );
+}

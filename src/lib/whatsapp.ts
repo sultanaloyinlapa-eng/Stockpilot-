@@ -1,0 +1,224 @@
+import type { Business, Customer, Product, Sale, SaleItem } from './types';
+
+export function formatNaira(amount: number): string {
+  const safe = Number.isFinite(amount) ? amount : 0;
+  return `₦${Math.round(safe).toLocaleString('en-NG')}`;
+}
+
+export function formatBankDetails(business: Business): string {
+  const parts = [business.bankName, business.accountNumber, business.accountName].filter(Boolean);
+  return parts.length >= 2 ? parts.join(' • ') : '';
+}
+
+export function formatStockDisplay(product: Product): string {
+  const qty = product.quantity || 0;
+  const perPack = Number(product.unitsPerPack || 0);
+  const packName = product.packName || 'Pack';
+  if (perPack > 1) {
+    const packs = Math.floor(qty / perPack);
+    const singles = qty % perPack;
+    if (packs > 0 && singles > 0) return `${packs} ${packName}${packs > 1 ? 's' : ''} + ${singles} pcs`;
+    if (packs > 0) return `${packs} ${packName}${packs > 1 ? 's' : ''} (${qty} pcs)`;
+  }
+  return `${qty} pcs`;
+}
+
+/**
+ * Normalizes Nigerian phone numbers (e.g. 0803..., 803..., +234803...)
+ * into WhatsApp-ready international format (234803...).
+ */
+export function normalizeWhatsAppPhone(phone: string): string {
+  const digits = String(phone || '').replace(/\D/g, '');
+  if (!digits) return '';
+  if (digits.startsWith('234') && digits.length >= 13) return digits;
+  if (digits.startsWith('0') && digits.length === 11) return `234${digits.slice(1)}`;
+  if (digits.length === 10) return `234${digits}`;
+  return digits;
+}
+
+export function buildWhatsAppUrl(phone: string, message: string): string {
+  const normalized = normalizeWhatsAppPhone(phone);
+  const encoded = encodeURIComponent(message);
+  return normalized ? `https://wa.me/${normalized}?text=${encoded}` : `https://wa.me/?text=${encoded}`;
+}
+
+export function buildReceiptMessage(business: Business, sale: Sale, items: SaleItem[]): string {
+  const dateStr = sale.createdAt
+    ? new Date(sale.createdAt).toLocaleString('en-NG', {
+        day: '2-digit',
+        month: 'short',
+        year: 'numeric',
+        hour: '2-digit',
+        minute: '2-digit'
+      })
+    : '';
+
+  const lines: string[] = [
+    `*${business.name}*`,
+    business.address ? business.address : '',
+    business.phone ? `Tel: ${business.phone}` : '',
+    '------------------------------',
+    sale.status === 'voided' ? `⚠️ *VOIDED / REFUNDED*${sale.voidReason ? ` (${sale.voidReason})` : ''}` : '',
+    `Receipt: *${sale.receiptNumber}*`,
+    dateStr ? `Date: ${dateStr}` : '',
+    `Customer: ${sale.customerName || 'Walk-in Customer'}`,
+    `Payment: ${sale.paymentMethod}`,
+    '------------------------------'
+  ].filter(Boolean);
+
+  for (const item of items) {
+    const qtyLabel =
+      item.packsSold && item.packsSold > 0
+        ? `${item.packsSold} ${item.unitLabel || 'Pack'}${item.packsSold > 1 ? 's' : ''}`
+        : `${item.quantity}x`;
+    lines.push(`${qtyLabel} ${item.productName} — ${formatNaira(item.subtotal)}`);
+  }
+
+  lines.push('------------------------------');
+  if (sale.discountAmount && sale.discountAmount > 0) {
+    lines.push(`Subtotal: ${formatNaira(sale.subtotalAmount || sale.totalAmount + sale.discountAmount)}`);
+    lines.push(`Discount: -${formatNaira(sale.discountAmount)}`);
+  }
+  lines.push(`*TOTAL: ${formatNaira(sale.totalAmount)}*`);
+
+  if (sale.paymentMethod === 'Split') {
+    if ((sale.splitCash || 0) > 0) lines.push(`Cash: ${formatNaira(sale.splitCash || 0)}`);
+    if ((sale.splitTransfer || 0) > 0) lines.push(`Transfer: ${formatNaira(sale.splitTransfer || 0)}`);
+    if ((sale.splitPos || 0) > 0) lines.push(`POS: ${formatNaira(sale.splitPos || 0)}`);
+  }
+
+  if (sale.paymentMethod === 'Credit' || sale.balanceDue > 0) {
+    lines.push(`Paid: ${formatNaira(sale.amountPaid)}`);
+    lines.push(`*Balance Due: ${formatNaira(sale.balanceDue)}*`);
+  }
+
+  if (business.bankName || business.accountNumber) {
+    lines.push('');
+    lines.push('*Bank Transfer Details:*');
+    if (business.bankName) lines.push(`Bank: ${business.bankName}`);
+    if (business.accountNumber) lines.push(`Account No: ${business.accountNumber}`);
+    if (business.accountName) lines.push(`Account Name: ${business.accountName}`);
+  }
+
+  lines.push('');
+  lines.push('Thank you for your patronage!');
+  return lines.join('\n');
+}
+
+export function buildDebtReminderMessage(business: Business, customer: Customer): string {
+  const lines = [
+    `Hello ${customer.name},`,
+    '',
+    `Friendly reminder from *${business.name}* regarding your outstanding store balance of *${formatNaira(customer.balanceOwed)}*.`,
+    '',
+    `Total Credit: ${formatNaira(customer.totalCredit)}`,
+    `Total Paid: ${formatNaira(customer.totalPaid)}`,
+    `*Balance Remaining: ${formatNaira(customer.balanceOwed)}*`,
+    '',
+    'Kindly let us know when it is convenient to settle or make a partial payment. Thank you for always supporting our shop!'
+  ];
+  if (business.bankName && business.accountNumber) {
+    lines.push('');
+    lines.push(`*Pay via Transfer:* ${business.bankName} — ${business.accountNumber}${business.accountName ? ` (${business.accountName})` : ''}`);
+  }
+  if (business.phone) {
+    lines.push('');
+    lines.push(`For enquiries: ${business.phone}`);
+  }
+  return lines.join('\n');
+}
+
+export function buildPaymentReceivedMessage(
+  business: Business,
+  customer: Customer,
+  amountPaidNow: number,
+  paymentMethod: string,
+  newBalance: number
+): string {
+  return [
+    `*Payment Confirmation — ${business.name}*`,
+    '',
+    `Hello ${customer.name},`,
+    `We have received your payment of *${formatNaira(amountPaidNow)}* (${paymentMethod}).`,
+    `Remaining balance: *${formatNaira(Math.max(0, newBalance))}*`,
+    '',
+    newBalance <= 0
+      ? 'Your balance is now fully cleared. Thank you very much!'
+      : 'Thank you for your continued trust and patronage!'
+  ].join('\n');
+}
+
+export function buildRestockOrderMessage(
+  business: Business,
+  supplierName: string,
+  items: Array<{ product: Product; orderQty: number; unitLabel: string }>
+): string {
+  const dateStr = new Date().toLocaleDateString('en-NG', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric'
+  });
+  const lines = [
+    `*Restock Order — ${business.name}*`,
+    `Date: ${dateStr}`,
+    supplierName ? `Hello ${supplierName},` : 'Hello,',
+    '',
+    'Please prepare the following items for restock:',
+    '------------------------------'
+  ];
+
+  items.forEach((item, idx) => {
+    lines.push(
+      `${idx + 1}. ${item.product.name} — *${item.orderQty} ${item.unitLabel}${item.orderQty > 1 ? 's' : ''}* (Current: ${formatStockDisplay(item.product)})`
+    );
+  });
+
+  lines.push('------------------------------');
+  lines.push('Please confirm availability and current prices. Thank you!');
+  if (business.phone) lines.push(`Contact: ${business.phone}`);
+  return lines.join('\n');
+}
+
+export interface DailyClosingSummary {
+  dateLabel: string;
+  salesCount: number;
+  revenue: number;
+  discounts: number;
+  cashTotal: number;
+  transferTotal: number;
+  posTotal: number;
+  creditBalance: number;
+  expenses: number;
+  estimatedDrawerCash: number;
+  grossProfit: number;
+  netProfit: number;
+  debtCollectedToday: number;
+  lowStockCount: number;
+}
+
+export function buildDailyClosingMessage(business: Business, s: DailyClosingSummary): string {
+  return [
+    `*End-of-Day Closing Report — ${business.name}*`,
+    `Date: ${s.dateLabel}`,
+    '------------------------------',
+    `Sales Count: *${s.salesCount}*`,
+    `Total Sales Revenue: *${formatNaira(s.revenue)}*`,
+    s.discounts > 0 ? `Discounts Given: -${formatNaira(s.discounts)}` : '',
+    '',
+    '*Payment Breakdown:*',
+    `• Cash: ${formatNaira(s.cashTotal)}`,
+    `• Bank Transfer: ${formatNaira(s.transferTotal)}`,
+    `• POS: ${formatNaira(s.posTotal)}`,
+    `• New Credit Issued: ${formatNaira(s.creditBalance)}`,
+    s.debtCollectedToday > 0 ? `• Debt Repayments Collected: ${formatNaira(s.debtCollectedToday)}` : '',
+    '',
+    `Expenses Today: -${formatNaira(s.expenses)}`,
+    `*Expected Cash in Drawer: ${formatNaira(s.estimatedDrawerCash)}*`,
+    '------------------------------',
+    `Gross Profit: ${formatNaira(s.grossProfit)}`,
+    `*Net Profit Today: ${formatNaira(s.netProfit)}*`,
+    `Low-Stock Items to Reorder: ${s.lowStockCount}`
+  ]
+    .filter(Boolean)
+    .join('\n');
+}

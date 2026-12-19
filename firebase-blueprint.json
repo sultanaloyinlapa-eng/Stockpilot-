@@ -1,0 +1,284 @@
+{
+  "entities": {
+    "Business": {
+      "title": "Business",
+      "description": "Single-owner Nigerian retail shop workspace keyed by the owner Firebase Auth UID.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "ownerName": { "type": "string", "maxLength": 120 },
+        "ownerEmail": { "type": "string", "maxLength": 200 },
+        "name": { "type": "string", "maxLength": 120 },
+        "businessType": { "type": "string", "enum": ["Provision Store", "Mini Supermarket", "Fashion & Boutique", "Electronics", "Pharmacy", "Wholesaler", "Other"] },
+        "phone": { "type": "string", "maxLength": 32 },
+        "address": { "type": "string", "maxLength": 240 },
+        "plan": { "type": "string", "enum": ["free", "starter", "business", "premium"] },
+        "bankName": { "type": "string", "maxLength": 80 },
+        "accountNumber": { "type": "string", "maxLength": 24 },
+        "accountName": { "type": "string", "maxLength": 120 },
+        "privacyPinHash": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "ownerName", "ownerEmail", "name", "businessType", "phone", "address", "plan", "createdAt", "updatedAt"]
+    },
+    "Product": {
+      "title": "Product",
+      "description": "Inventory product item belonging to a business workspace.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 140 },
+        "category": { "type": "string", "maxLength": 80 },
+        "barcode": { "type": "string", "maxLength": 64 },
+        "imageUrl": { "type": "string", "maxLength": 65000 },
+        "purchaseCost": { "type": "number" },
+        "sellingPrice": { "type": "number" },
+        "quantity": { "type": "number" },
+        "minStockLevel": { "type": "number" },
+        "packName": { "type": "string", "maxLength": 40 },
+        "unitsPerPack": { "type": "number" },
+        "packPrice": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "businessId", "name", "category", "barcode", "imageUrl", "purchaseCost", "sellingPrice", "quantity", "minStockLevel", "createdAt", "updatedAt"]
+    },
+    "StockMovement": {
+      "title": "StockMovement",
+      "description": "Immutable inventory ledger record for every restock, sale, damage, return, or adjustment.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "maxLength": 140 },
+        "type": { "type": "string", "enum": ["purchase", "sale", "damaged", "returned", "adjustment"] },
+        "quantityChange": { "type": "number" },
+        "previousQty": { "type": "number" },
+        "newQty": { "type": "number" },
+        "unitCost": { "type": "number" },
+        "note": { "type": "string", "maxLength": 240 },
+        "supplierId": { "type": "string", "maxLength": 128 },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "businessId", "productId", "productName", "type", "quantityChange", "previousQty", "newQty", "unitCost", "note", "supplierId", "createdAt"]
+    },
+    "Sale": {
+      "title": "Sale",
+      "description": "POS sale transaction header.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "receiptNumber": { "type": "string", "maxLength": 64 },
+        "totalAmount": { "type": "number" },
+        "totalCost": { "type": "number" },
+        "subtotalAmount": { "type": "number" },
+        "discountAmount": { "type": "number" },
+        "splitCash": { "type": "number" },
+        "splitTransfer": { "type": "number" },
+        "splitPos": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "balanceDue": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["Cash", "Bank Transfer", "POS", "Split", "Credit"] },
+        "customerId": { "type": "string", "maxLength": 128 },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "customerPhone": { "type": "string", "maxLength": 32 },
+        "status": { "type": "string", "enum": ["paid", "partial", "credit", "voided"] },
+        "voidedAt": { "type": "string", "maxLength": 40 },
+        "voidReason": { "type": "string", "maxLength": 200 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "businessId", "receiptNumber", "totalAmount", "totalCost", "amountPaid", "balanceDue", "paymentMethod", "customerId", "customerName", "customerPhone", "status", "createdAt", "updatedAt"]
+    },
+    "SaleItem": {
+      "title": "SaleItem",
+      "description": "Immutable sale line item with snapshotted cost and selling price.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "saleId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "productName": { "type": "string", "maxLength": 140 },
+        "quantity": { "type": "number" },
+        "unitLabel": { "type": "string", "maxLength": 40 },
+        "packsSold": { "type": "number" },
+        "unitCostSnapshot": { "type": "number" },
+        "unitPriceSnapshot": { "type": "number" },
+        "subtotal": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "businessId", "saleId", "productId", "productName", "quantity", "unitCostSnapshot", "unitPriceSnapshot", "subtotal", "createdAt"]
+    },
+    "Expense": {
+      "title": "Expense",
+      "description": "Operating expense record for net profit calculation.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "category": { "type": "string", "enum": ["Transportation", "Electricity", "Rent", "Staff Payments", "Repairs", "Packaging", "Other"] },
+        "amount": { "type": "number" },
+        "description": { "type": "string", "maxLength": 240 },
+        "expenseDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "businessId", "category", "amount", "description", "expenseDate", "createdAt", "updatedAt"]
+    },
+    "Supplier": {
+      "title": "Supplier",
+      "description": "Supplier contact and outstanding payable balance.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "email": { "type": "string", "maxLength": 160 },
+        "address": { "type": "string", "maxLength": 240 },
+        "outstandingBalance": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "businessId", "name", "phone", "email", "address", "outstandingBalance", "createdAt", "updatedAt"]
+    },
+    "SupplierPurchase": {
+      "title": "SupplierPurchase",
+      "description": "Restock purchase record linked to a supplier.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "supplierId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "totalAmount": { "type": "number" },
+        "amountPaid": { "type": "number" },
+        "balanceDue": { "type": "number" },
+        "note": { "type": "string", "maxLength": 240 },
+        "purchaseDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "businessId", "supplierId", "totalAmount", "amountPaid", "balanceDue", "note", "purchaseDate", "createdAt"]
+    },
+    "SupplierPayment": {
+      "title": "SupplierPayment",
+      "description": "Payment made against a supplier outstanding balance.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "supplierId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "amount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["Cash", "Bank Transfer", "POS"] },
+        "note": { "type": "string", "maxLength": 240 },
+        "paymentDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "businessId", "supplierId", "amount", "paymentMethod", "note", "paymentDate", "createdAt"]
+    },
+    "Customer": {
+      "title": "Customer",
+      "description": "Customer debtor account tracking credit purchases and repayments.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "name": { "type": "string", "maxLength": 120 },
+        "phone": { "type": "string", "maxLength": 32 },
+        "address": { "type": "string", "maxLength": 240 },
+        "totalCredit": { "type": "number" },
+        "totalPaid": { "type": "number" },
+        "balanceOwed": { "type": "number" },
+        "notes": { "type": "string", "maxLength": 240 },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "businessId", "name", "phone", "address", "totalCredit", "totalPaid", "balanceOwed", "notes", "createdAt", "updatedAt"]
+    },
+    "CustomerPayment": {
+      "title": "CustomerPayment",
+      "description": "Partial or full debt repayment from a credit customer.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "customerName": { "type": "string", "maxLength": 120 },
+        "amount": { "type": "number" },
+        "paymentMethod": { "type": "string", "enum": ["Cash", "Bank Transfer", "POS"] },
+        "note": { "type": "string", "maxLength": 240 },
+        "paymentDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "businessId", "customerId", "customerName", "amount", "paymentMethod", "note", "paymentDate", "createdAt"]
+    },
+    "Notification": {
+      "title": "Notification",
+      "description": "In-app alert for low stock, out of stock, sales, and adjustments.",
+      "type": "object",
+      "properties": {
+        "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "businessId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
+        "type": { "type": "string", "enum": ["low_stock", "out_of_stock", "sale", "adjustment"] },
+        "message": { "type": "string", "maxLength": 240 },
+        "isRead": { "type": "boolean" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["ownerId", "businessId", "type", "message", "isRead", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/businesses/{businessId}": {
+      "schema": { "$ref": "Business" },
+      "description": "Single-owner business profile document where businessId equals owner Firebase Auth UID."
+    },
+    "/businesses/{businessId}/products/{productId}": {
+      "schema": { "$ref": "Product" },
+      "description": "Products managed by the business owner."
+    },
+    "/businesses/{businessId}/stock_movements/{movementId}": {
+      "schema": { "$ref": "StockMovement" },
+      "description": "Immutable stock movement audit log."
+    },
+    "/businesses/{businessId}/sales/{saleId}": {
+      "schema": { "$ref": "Sale" },
+      "description": "Sales headers recorded at the POS."
+    },
+    "/businesses/{businessId}/sale_items/{itemId}": {
+      "schema": { "$ref": "SaleItem" },
+      "description": "Immutable sale line items with snapshotted costs and prices."
+    },
+    "/businesses/{businessId}/expenses/{expenseId}": {
+      "schema": { "$ref": "Expense" },
+      "description": "Shop operating expenses."
+    },
+    "/businesses/{businessId}/suppliers/{supplierId}": {
+      "schema": { "$ref": "Supplier" },
+      "description": "Suppliers and payable balances."
+    },
+    "/businesses/{businessId}/supplier_purchases/{purchaseId}": {
+      "schema": { "$ref": "SupplierPurchase" },
+      "description": "Supplier restock purchases."
+    },
+    "/businesses/{businessId}/supplier_payments/{paymentId}": {
+      "schema": { "$ref": "SupplierPayment" },
+      "description": "Supplier balance repayments."
+    },
+    "/businesses/{businessId}/customers/{customerId}": {
+      "schema": { "$ref": "Customer" },
+      "description": "Customer debtor book accounts."
+    },
+    "/businesses/{businessId}/customer_payments/{paymentId}": {
+      "schema": { "$ref": "CustomerPayment" },
+      "description": "Customer debt repayments."
+    },
+    "/businesses/{businessId}/notifications/{notificationId}": {
+      "schema": { "$ref": "Notification" },
+      "description": "Shop notifications and stock alerts."
+    }
+  }
+}
