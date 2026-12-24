@@ -10,9 +10,9 @@ interface FaqItem {
 const FAQ_ITEMS: FaqItem[] = [
   {
     category: 'Payments',
-    question: 'How do payments work inside StockPilot?',
+    question: 'How do payments work inside SM-STOCKS?',
     answer:
-      'There are two sides to payments: (1) Customer checkout in POS — Cash, Bank Transfer, POS, Split (Cash + Transfer), and Credit are record-keeping methods. Customers pay your shop directly (cash in your drawer, transfer to your bank account, or card swipe on your POS machine). StockPilot does not hold or deduct fees from your sales. (2) StockPilot subscription plans — the Free plan supports up to 40 products forever. To unlock Starter (₦2,000/mo), Business (₦5,000/mo), or Premium (₦10,000/mo) for 30 days, transfer to OPay 9169492412 (Sultan Adeyemi) in Settings → Plan & OPay Transfer Billing, submit your payment request, and send your receipt screenshot to WhatsApp 09169492412 for activation.'
+      'There are two sides to payments: (1) Customer checkout in POS — Cash, Bank Transfer, POS, Split (Cash + Transfer), and Credit are record-keeping methods. Customers pay your shop directly (cash in your drawer, transfer to your bank account, or card swipe on your POS machine). SM-STOCKS does not hold or deduct fees from your sales. (2) SM-STOCKS subscription plans — the Free plan supports up to 40 products forever (and includes a one-time 7-day free Starter trial). To unlock Starter (₦2,000/mo), Business (₦5,000/mo), or Premium (₦10,000/mo) for 30 days, open Upgrade Plan, transfer to OPay 9169492412 (Sultan Adeyemi), submit your payment request, and send your receipt screenshot to WhatsApp 09169492412 for activation.'
   },
   {
     category: 'Payments',
@@ -30,7 +30,7 @@ const FAQ_ITEMS: FaqItem[] = [
     category: 'Sales & Counter',
     question: 'What happens if I refund or void a mistaken sale?',
     answer:
-      'Open the receipt or sales list and tap Void / Refund Sale. StockPilot automatically restores the sold quantities back into your inventory, reverses any unpaid balance on a credit customer account, and removes the voided sale from your revenue, profit, and daily closing totals while keeping an audit record.'
+      'Open the receipt or sales list and tap Void / Refund Sale. SM-STOCKS automatically restores the sold quantities back into your inventory, reverses any unpaid balance on a credit customer account, and removes the voided sale from your revenue, profit, and daily closing totals while keeping an audit record.'
   },
   {
     category: 'Stock & Pricing',
@@ -42,19 +42,19 @@ const FAQ_ITEMS: FaqItem[] = [
     category: 'Cash & Reports',
     question: 'How does the Daily Closing Summary and cash drawer check work?',
     answer:
-      'Enter your opening cash float for the day and the actual cash you counted at closing. StockPilot calculates your expected closing cash from Cash sales, Split cash portions, Cash debt repayments, and Expenses, shows any shortage or overage variance, and generates a clean WhatsApp closing summary you can send in one tap.'
+      'Enter your opening cash float for the day and the actual cash you counted at closing. SM-STOCKS calculates your expected closing cash from Cash sales, Split cash portions, Cash debt repayments, and Expenses, shows any shortage or overage variance, breaks down sales by cashier, and generates a clean WhatsApp closing summary you can send in one tap.'
   },
   {
     category: 'Offline & Data',
-    question: 'Can I install StockPilot on my phone and use it offline?',
+    question: 'Can I install SM-STOCKS on my phone and use it offline?',
     answer:
-      'Yes. StockPilot can be installed straight to your phone home screen so it opens full-screen like a native app. It caches pages for weak network periods, syncs your data to Google Cloud when online, automatically checks for and refreshes new updates in the background, and lets you export or restore a full JSON backup anytime from Settings.'
+      'Yes. SM-STOCKS can be installed straight to your phone home screen so it opens full-screen like a native app. If internet drops at the counter, POS sales are safely saved to your offline queue badge and automatically sync to Google Cloud the moment your connection returns. You can also export or restore a full JSON backup anytime from Settings.'
   },
   {
     category: 'Privacy & Access',
-    question: 'How do I protect my cost prices and profit numbers at the counter?',
+    question: 'How do I protect my cost prices and give cashiers separate PINs?',
     answer:
-      'Set an optional 4-digit Owner PIN in Settings. When locked, your cost prices, profit margins, financial reports, and Settings are hidden while checkout remains fast for whoever is holding the phone. Each StockPilot workspace is linked to a single owner Google Sign-In account, with no fake demo records.'
+      'Set your 4-digit Owner PIN in Settings to hide purchase costs, profit margins, financial reports, and Settings. You can also create separate 4-digit Cashier PIN profiles for counter staff—every receipt and daily closing report records which cashier handled the sale while keeping owner profits hidden.'
   }
 ];
 

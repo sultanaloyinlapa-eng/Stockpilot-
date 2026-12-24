@@ -20,7 +20,7 @@ import {
   recordStockAdjustment,
   saveProduct
 } from '../lib/store';
-import { buildReceiptMessage, buildWhatsAppUrl, formatNaira } from '../lib/whatsapp';
+import { buildReceiptMessage, buildWhatsAppUrl, formatNaira, parseCsvText } from '../lib/whatsapp';
 import { extractFirebaseErrorMessage } from '../lib/firebase';
 import BarcodeScannerModal from './BarcodeScannerModal';
 
@@ -30,6 +30,7 @@ export function ProductModal({
   product,
   initialBarcode = '',
   canUsePackPricing = true,
+  canTrackExpiry = true,
   onRequireUpgrade,
   onClose,
   onSaved,
@@ -39,6 +40,7 @@ export function ProductModal({
   product: Product | null;
   initialBarcode?: string;
   canUsePackPricing?: boolean;
+  canTrackExpiry?: boolean;
   onRequireUpgrade?: (gate: FeatureGateKey) => void;
   onClose: () => void;
   onSaved: () => Promise<void>;
@@ -52,6 +54,7 @@ export function ProductModal({
   const [sellingPrice, setSellingPrice] = useState(product ? String(product.sellingPrice) : '');
   const [quantity, setQuantity] = useState(product ? String(product.quantity) : '');
   const [minStockLevel, setMinStockLevel] = useState(product ? String(product.minStockLevel) : '5');
+  const [expiryDate, setExpiryDate] = useState(product?.expiryDate || '');
   const [hasPackPricing, setHasPackPricing] = useState(Number(product?.unitsPerPack || 0) > 1);
   const [packName, setPackName] = useState(product?.packName || 'Carton');
   const [unitsPerPack, setUnitsPerPack] = useState(product?.unitsPerPack ? String(product.unitsPerPack) : '');
@@ -102,7 +105,8 @@ export function ProductModal({
         minStockLevel: Number(minStockLevel || 5),
         packName: hasPackPricing ? packName : '',
         unitsPerPack: hasPackPricing ? Number(unitsPerPack || 0) : 0,
-        packPrice: hasPackPricing ? Number(packPrice || 0) : 0
+        packPrice: hasPackPricing ? Number(packPrice || 0) : 0,
+        expiryDate: canTrackExpiry ? expiryDate : product?.expiryDate || ''
       });
       await onSaved();
     } catch (err) {
@@ -163,11 +167,24 @@ export function ProductModal({
               <label className="block text-xs font-semibold text-slate-700 mb-1">Category</label>
               <input
                 type="text"
+                list="smstocks-categories"
                 value={category}
                 onChange={(e) => setCategory(e.target.value)}
                 placeholder="Provisions, Drinks, etc."
                 className="w-full px-3 py-2.5 text-sm border border-slate-300 rounded-xl"
               />
+              <datalist id="smstocks-categories">
+                <option value="Provisions" />
+                <option value="Beverages" />
+                <option value="Snacks & Biscuits" />
+                <option value="Grains & Oil" />
+                <option value="Toiletries" />
+                <option value="Pharmacy" />
+                <option value="Frozen Foods" />
+                <option value="Electronics" />
+                <option value="Fashion" />
+                <option value="General" />
+              </datalist>
             </div>
 
             <div>
@@ -241,6 +258,50 @@ export function ProductModal({
                 onChange={(e) => setMinStockLevel(e.target.value)}
                 className="w-full px-3 py-2.5 text-sm tabular-nums border border-slate-300 rounded-xl"
               />
+            </div>
+
+            <div className="sm:col-span-2">
+              <div className="flex items-center justify-between mb-1">
+                <label className="block text-xs font-semibold text-slate-700">
+                  Expiry Date (optional)
+                </label>
+                {!canTrackExpiry && (
+                  <span className="text-[10px] font-bold uppercase tracking-wide text-emerald-700">
+                    Starter+
+                  </span>
+                )}
+              </div>
+              {canTrackExpiry ? (
+                <div className="flex items-center gap-2">
+                  <input
+                    type="date"
+                    value={expiryDate}
+                    onChange={(e) => setExpiryDate(e.target.value)}
+                    className="flex-1 px-3 py-2.5 text-sm border border-slate-300 rounded-xl bg-white"
+                  />
+                  {expiryDate && (
+                    <button
+                      type="button"
+                      onClick={() => setExpiryDate('')}
+                      className="px-3 py-2.5 text-xs font-semibold text-slate-600 border border-slate-200 rounded-xl hover:bg-slate-50"
+                    >
+                      Clear
+                    </button>
+                  )}
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => onRequireUpgrade?.('expiry_tracking')}
+                  className="w-full px-3 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-xs font-semibold text-slate-700 flex items-center justify-between hover:bg-slate-100"
+                >
+                  <span>Track shelf-life &amp; get expiring-soon alerts</span>
+                  <span className="inline-flex items-center gap-1 text-emerald-700 font-bold">
+                    <Lock className="w-3.5 h-3.5" />
+                    Unlock
+                  </span>
+                </button>
+              )}
             </div>
           </div>
 
@@ -395,14 +456,14 @@ export function CsvImportModal({
 
   const downloadTemplate = () => {
     const csv = [
-      'name,category,barcode,purchaseCost,sellingPrice,quantity,minStockLevel',
-      'Example Item,Provisions,6001234567890,1000,1300,20,5'
+      'name,category,barcode,purchaseCost,sellingPrice,quantity,minStockLevel,expiryDate',
+      '"Indomie Onion Chicken, 70g",Provisions,6001234567890,250,350,40,10,'
     ].join('\n');
     const blob = new Blob([csv], { type: 'text/csv' });
     const url = URL.createObjectURL(blob);
     const a = document.createElement('a');
     a.href = url;
-    a.download = 'stockpilot_products_template.csv';
+    a.download = 'smstocks_products_template.csv';
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
@@ -415,28 +476,32 @@ export function CsvImportModal({
     const reader = new FileReader();
     reader.onload = () => {
       const text = String(reader.result || '');
-      const lines = text.split(/\r?\n/).map((l) => l.trim()).filter(Boolean);
-      if (lines.length < 2) {
+      const parsedGrid = parseCsvText(text);
+      if (parsedGrid.length < 2) {
         showToast('CSV needs a header row and at least 1 product row.', 'error');
         return;
       }
-      const headers = lines[0].split(',').map((h) => h.trim().toLowerCase().replace(/["']/g, ''));
-      const rows = lines.slice(1).map((line) => {
-        const cols = line.split(',').map((c) => c.trim().replace(/^"|"$/g, ''));
-        const get = (key: string) => {
-          const idx = headers.indexOf(key.toLowerCase());
-          return idx >= 0 ? cols[idx] : '';
-        };
-        return {
-          name: get('name') || cols[0],
-          category: get('category') || 'General',
-          barcode: get('barcode') || '',
-          purchaseCost: Number(get('purchasecost') || get('cost') || 0),
-          sellingPrice: Number(get('sellingprice') || get('price') || 0),
-          quantity: Number(get('quantity') || get('qty') || 0),
-          minStockLevel: Number(get('minstocklevel') || 5)
-        };
-      }).filter((r) => r.name);
+      const headers = parsedGrid[0].map((h) => h.trim().toLowerCase());
+      const rows = parsedGrid
+        .slice(1)
+        .map((cols) => {
+          const get = (key: string) => {
+            const idx = headers.indexOf(key.toLowerCase());
+            return idx >= 0 ? cols[idx] || '' : '';
+          };
+          const expRaw = get('expirydate') || get('expiry');
+          return {
+            name: get('name') || cols[0] || '',
+            category: get('category') || 'General',
+            barcode: get('barcode') || '',
+            purchaseCost: Number(get('purchasecost') || get('cost') || 0) || 0,
+            sellingPrice: Number(get('sellingprice') || get('price') || 0) || 0,
+            quantity: Number(get('quantity') || get('qty') || 0) || 0,
+            minStockLevel: Number(get('minstocklevel') || 5) || 5,
+            expiryDate: /^\d{4}-\d{2}-\d{2}$/.test(expRaw) ? expRaw : ''
+          };
+        })
+        .filter((r) => r.name);
       setParsed(rows);
     };
     reader.readAsText(file);
@@ -682,18 +747,23 @@ export function ReceiptModal({
   };
 
   return (
-    <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-end sm:items-center justify-center p-0 sm:p-4">
-      <div className="bg-white w-full sm:max-w-sm rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden">
+    <div className="print-overlay-reset fixed inset-0 z-50 bg-slate-900/60 flex items-end sm:items-center justify-center p-0 sm:p-4">
+      <div className="print-card-reset bg-white w-full sm:max-w-sm rounded-t-2xl sm:rounded-2xl shadow-2xl overflow-hidden">
         <div className="no-print flex items-center justify-between px-5 py-3.5 border-b border-slate-200">
           <h3 className="text-sm font-bold text-slate-900">Sale Receipt</h3>
           <button type="button" onClick={onClose} className="p-1.5 rounded-lg hover:bg-slate-100"><X className="w-5 h-5" /></button>
         </div>
 
-        <div className="p-5 font-mono text-xs space-y-3 text-slate-800">
+        <div id="receipt-print-root" className="p-5 font-mono text-xs space-y-3 text-slate-800">
           {isVoided && (
             <div className="p-2.5 rounded-xl bg-red-50 border border-red-200 text-center font-sans">
               <p className="text-xs font-extrabold text-red-700 tracking-wide">VOIDED / REFUNDED</p>
               {sale.voidReason && <p className="text-[11px] text-red-600 mt-0.5">{sale.voidReason}</p>}
+            </div>
+          )}
+          {sale.isPendingSync && (
+            <div className="p-2 rounded-xl bg-amber-50 border border-amber-200 text-center font-sans text-[11px] font-bold text-amber-800">
+              Saved Offline — Queued to auto-sync when internet returns
             </div>
           )}
           <div className="text-center border-b border-dashed border-slate-300 pb-3">
@@ -705,6 +775,9 @@ export function ReceiptModal({
           <div className="space-y-1 text-[11px] border-b border-dashed border-slate-300 pb-3">
             <div className="flex justify-between"><span>Receipt #</span><span className="font-bold">{sale.receiptNumber}</span></div>
             <div className="flex justify-between"><span>Date</span><span>{new Date(sale.createdAt).toLocaleString('en-NG')}</span></div>
+            {sale.cashierName && (
+              <div className="flex justify-between"><span>Served by</span><span className="font-semibold">{sale.cashierName}</span></div>
+            )}
             <div className="flex justify-between"><span>Customer</span><span>{sale.customerName}</span></div>
             <div className="flex justify-between"><span>Payment</span><span className="font-bold">{sale.paymentMethod}</span></div>
           </div>

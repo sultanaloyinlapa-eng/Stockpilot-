@@ -1,6 +1,6 @@
 import React, { useState } from 'react';
 import { Lock, RotateCcw, ShieldCheck, X } from 'lucide-react';
-import { hashPrivacyPin } from '../lib/store';
+import { verifyOwnerPin } from '../lib/store';
 import type { Sale } from '../lib/types';
 import { formatNaira } from '../lib/whatsapp';
 
@@ -30,8 +30,8 @@ export function PinUnlockGate({
     setChecking(true);
     setError('');
     try {
-      const candidate = await hashPrivacyPin(businessId, pin);
-      if (candidate === pinHash) {
+      const ok = await verifyOwnerPin(businessId, pin, pinHash);
+      if (ok) {
         setPin('');
         onUnlocked();
       } else {
@@ -96,8 +96,8 @@ export function PinPromptModal({
     setChecking(true);
     setError('');
     try {
-      const candidate = await hashPrivacyPin(businessId, pin);
-      if (candidate === pinHash) {
+      const ok = await verifyOwnerPin(businessId, pin, pinHash);
+      if (ok) {
         onUnlocked();
         onClose();
       } else {

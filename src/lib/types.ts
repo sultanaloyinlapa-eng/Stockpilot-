@@ -32,6 +32,14 @@ export const EXPENSE_CATEGORIES: ExpenseCategory[] = [
   'Other'
 ];
 
+export interface CashierProfile {
+  id: string;
+  name: string;
+  pinHash: string;
+  active: boolean;
+  createdAt: string;
+}
+
 export interface Business {
   id: string;
   ownerId: string;
@@ -43,10 +51,13 @@ export interface Business {
   address: string;
   plan: PlanType;
   planExpiresAt?: string;
+  planExpiresTimestamp?: unknown;
+  trialUsed?: boolean;
   bankName?: string;
   accountNumber?: string;
   accountName?: string;
   privacyPinHash?: string;
+  cashiers?: CashierProfile[];
   receiptFooter?: string;
   openingCashFloat?: number;
   openingCashFloatDate?: string;
@@ -89,6 +100,7 @@ export interface Product {
   packName?: string;
   unitsPerPack?: number;
   packPrice?: number;
+  expiryDate?: string;
   createdAt: string;
   updatedAt: string;
 }
@@ -127,6 +139,9 @@ export interface Sale {
   customerId: string;
   customerName: string;
   customerPhone: string;
+  cashierId?: string;
+  cashierName?: string;
+  isPendingSync?: boolean;
   status: 'paid' | 'partial' | 'credit' | 'voided';
   voidedAt?: string;
   voidReason?: string;
@@ -225,6 +240,8 @@ export interface CustomerPayment {
   amount: number;
   paymentMethod: RepaymentMethod;
   note: string;
+  cashierId?: string;
+  cashierName?: string;
   paymentDate: string;
   createdAt: string;
 }

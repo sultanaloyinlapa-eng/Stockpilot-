@@ -3,6 +3,7 @@ import {
   deleteDoc,
   doc,
   getDoc,
+  getDocFromServer,
   getDocs,
   limit,
   orderBy,
@@ -15,29 +16,32 @@ import {
   writeBatch
 } from 'firebase/firestore';
 import { db, handleFirestoreError, OperationType } from './firebase';
-import { PLAN_MAP } from './plans';
-import type {
-  AppNotification,
-  Business,
-  BusinessType,
-  Customer,
-  CustomerPayment,
-  Expense,
-  ExpenseCategory,
-  MovementType,
-  PaymentMethod,
-  PlanType,
-  Product,
-  RepaymentMethod,
-  Sale,
-  SaleItem,
-  StockMovement,
-  Supplier,
-  SupplierPayment,
-  SupplierPurchase,
-  UpgradeRequest,
-  UpgradeRequestStatus,
-  WorkspaceData
+import { PLAN_MAP, STARTER_TRIAL_DAYS } from './plans';
+import { toLocalDateKey } from './whatsapp';
+import {
+  BUSINESS_TYPES,
+  type AppNotification,
+  type Business,
+  type BusinessType,
+  type CashierProfile,
+  type Customer,
+  type CustomerPayment,
+  type Expense,
+  type ExpenseCategory,
+  type MovementType,
+  type PaymentMethod,
+  type PlanType,
+  type Product,
+  type RepaymentMethod,
+  type Sale,
+  type SaleItem,
+  type StockMovement,
+  type Supplier,
+  type SupplierPayment,
+  type SupplierPurchase,
+  type UpgradeRequest,
+  type UpgradeRequestStatus,
+  type WorkspaceData
 } from './types';
 
 function clamp(str: unknown, max: number): string {
@@ -58,7 +62,7 @@ function safePositive(n: unknown): number {
 
 function safeDateString(d?: string): string {
   if (d && /^\d{4}-\d{2}-\d{2}$/.test(d)) return d;
-  return new Date().toISOString().split('T')[0];
+  return toLocalDateKey();
 }
 
 function makeId(prefix: string): string {
@@ -114,34 +118,61 @@ export function compressImageFile(file: File, maxDimension = 360, quality = 0.72
   });
 }
 
+function mapCashiers(raw: unknown): CashierProfile[] {
+  if (!Array.isArray(raw)) return [];
+  return raw
+    .slice(0, 10)
+    .map((item) => {
+      const c = item as Partial<CashierProfile>;
+      return {
+        id: clamp(c.id, 64),
+        name: clamp(c.name, 60),
+        pinHash: clamp(c.pinHash, 128),
+        active: c.active !== false,
+        createdAt: clamp(c.createdAt || new Date().toISOString(), 40)
+      };
+    })
+    .filter((c) => Boolean(c.id && c.name && c.pinHash));
+}
+
+function mapBusinessSnap(id: string, d: Record<string, unknown>): Business {
+  const resolvedExpiresAt = d.planExpiresTimestamp
+    ? tsToIso(d.planExpiresTimestamp)
+    : String(d.planExpiresAt || '');
+  return {
+    id,
+    ownerId: String(d.ownerId || id),
+    ownerName: String(d.ownerName || 'Shop Owner'),
+    ownerEmail: String(d.ownerEmail || ''),
+    name: String(d.name || 'My SM-STOCKS Shop'),
+    businessType: BUSINESS_TYPES.includes(d.businessType as BusinessType)
+      ? (d.businessType as BusinessType)
+      : 'Provision Store',
+    phone: String(d.phone || ''),
+    address: String(d.address || ''),
+    plan: ((d.plan as PlanType) || 'free'),
+    planExpiresAt: resolvedExpiresAt,
+    trialUsed: Boolean(d.trialUsed),
+    bankName: String(d.bankName || ''),
+    accountNumber: String(d.accountNumber || ''),
+    accountName: String(d.accountName || ''),
+    privacyPinHash: String(d.privacyPinHash || ''),
+    cashiers: mapCashiers(d.cashiers),
+    receiptFooter: String(d.receiptFooter || ''),
+    openingCashFloat: typeof d.openingCashFloat === 'number' ? d.openingCashFloat : 0,
+    openingCashFloatDate: String(d.openingCashFloatDate || ''),
+    createdAt: tsToIso(d.createdAt),
+    updatedAt: tsToIso(d.updatedAt)
+  };
+}
+
 // --- Business Profile ---
 export async function getBusiness(uid: string): Promise<Business | null> {
   const path = `businesses/${uid}`;
   try {
     const snap = await getDoc(doc(db, 'businesses', uid));
     if (!snap.exists()) return null;
-    const d = snap.data();
-    return {
-      id: snap.id,
-      ownerId: d.ownerId,
-      ownerName: d.ownerName,
-      ownerEmail: d.ownerEmail,
-      name: d.name,
-      businessType: d.businessType as BusinessType,
-      phone: d.phone || '',
-      address: d.address || '',
-      plan: (d.plan || 'free') as PlanType,
-      planExpiresAt: d.planExpiresAt || '',
-      bankName: d.bankName || '',
-      accountNumber: d.accountNumber || '',
-      accountName: d.accountName || '',
-      privacyPinHash: d.privacyPinHash || '',
-      receiptFooter: d.receiptFooter || '',
-      openingCashFloat: typeof d.openingCashFloat === 'number' ? d.openingCashFloat : 0,
-      openingCashFloatDate: d.openingCashFloatDate || '',
-      createdAt: tsToIso(d.createdAt),
-      updatedAt: tsToIso(d.updatedAt)
-    };
+    return mapBusinessSnap(snap.id, snap.data() as Record<string, unknown>);
   } catch (error) {
     handleFirestoreError(error, OperationType.GET, path);
   }
@@ -157,17 +188,28 @@ export async function createBusiness(input: {
   address?: string;
 }): Promise<Business> {
   const path = `businesses/${input.uid}`;
+  const cleanEmail = clamp(input.ownerEmail, 200);
+  if (cleanEmail.length < 3) {
+    throw new Error(
+      'Your Google account did not provide an email address. Please sign in with a verified Gmail or Google account.'
+    );
+  }
+  const safeType: BusinessType = BUSINESS_TYPES.includes(input.businessType)
+    ? input.businessType
+    : 'Provision Store';
   try {
     const payload = {
       ownerId: input.uid,
-      ownerName: clamp(input.ownerName || 'Shop Owner', 120),
-      ownerEmail: clamp(input.ownerEmail, 200),
-      name: clamp(input.name, 120),
-      businessType: input.businessType,
+      ownerName: clamp(input.ownerName, 120) || 'Shop Owner',
+      ownerEmail: cleanEmail,
+      name: clamp(input.name, 120) || 'My SM-STOCKS Shop',
+      businessType: safeType,
       phone: clamp(input.phone, 32),
       address: clamp(input.address, 240),
       plan: 'free' as PlanType,
       planExpiresAt: '',
+      trialUsed: false,
+      cashiers: [] as CashierProfile[],
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
     };
@@ -184,20 +226,66 @@ export async function createBusiness(input: {
       address: payload.address,
       plan: payload.plan,
       planExpiresAt: '',
+      trialUsed: false,
+      cashiers: [],
       createdAt: now,
       updatedAt: now
     };
   } catch (error) {
+    // Handle race / stale offline cache where shop document already exists on server
+    try {
+      const serverSnap = await getDocFromServer(doc(db, 'businesses', input.uid));
+      if (serverSnap.exists()) {
+        return mapBusinessSnap(serverSnap.id, serverSnap.data() as Record<string, unknown>);
+      }
+    } catch {
+      // Ignore secondary probe error and report original create error
+    }
     handleFirestoreError(error, OperationType.CREATE, path);
   }
 }
 
-export async function hashPrivacyPin(uid: string, pin: string): Promise<string> {
-  const input = `stockpilot-pin-v1:${uid}:${pin.trim()}`;
+async function sha256Hex(input: string): Promise<string> {
   const encoded = new TextEncoder().encode(input);
   const hashBuffer = await crypto.subtle.digest('SHA-256', encoded);
   const bytes = Array.from(new Uint8Array(hashBuffer));
   return bytes.map((b) => b.toString(16).padStart(2, '0')).join('');
+}
+
+export async function hashPrivacyPin(uid: string, pin: string): Promise<string> {
+  return sha256Hex(`stockpilot-pin-v1:${uid}:${pin.trim()}`);
+}
+
+export async function verifyOwnerPin(uid: string, pin: string, storedHash: string): Promise<boolean> {
+  if (!storedHash) return false;
+  const legacyHash = await hashPrivacyPin(uid, pin);
+  if (legacyHash === storedHash) return true;
+  const brandHash = await sha256Hex(`smstocks-pin-v1:${uid}:${pin.trim()}`);
+  return brandHash === storedHash;
+}
+
+export async function hashCashierPin(uid: string, cashierId: string, pin: string): Promise<string> {
+  return sha256Hex(`smstocks-cashier-pin-v1:${uid}:${cashierId}:${pin.trim()}`);
+}
+
+export async function startStarterTrial(
+  uid: string
+): Promise<{ plan: PlanType; planExpiresAt: string; trialUsed: boolean }> {
+  const path = `businesses/${uid}`;
+  const expiresMs = Date.now() + STARTER_TRIAL_DAYS * 86400000;
+  const planExpiresAt = new Date(expiresMs).toISOString();
+  try {
+    await updateDoc(doc(db, 'businesses', uid), {
+      plan: 'starter',
+      trialUsed: true,
+      planExpiresAt,
+      planExpiresTimestamp: Timestamp.fromMillis(expiresMs),
+      updatedAt: serverTimestamp()
+    });
+    return { plan: 'starter', planExpiresAt, trialUsed: true };
+  } catch (error) {
+    handleFirestoreError(error, OperationType.UPDATE, path);
+  }
 }
 
 export async function updateBusiness(
@@ -214,6 +302,7 @@ export async function updateBusiness(
       | 'accountNumber'
       | 'accountName'
       | 'privacyPinHash'
+      | 'cashiers'
       | 'receiptFooter'
       | 'openingCashFloat'
       | 'openingCashFloatDate'
@@ -223,15 +312,18 @@ export async function updateBusiness(
   const path = `businesses/${uid}`;
   try {
     const payload: Record<string, unknown> = { updatedAt: serverTimestamp() };
-    if (updates.ownerName !== undefined) payload.ownerName = clamp(updates.ownerName || 'Shop Owner', 120);
-    if (updates.name !== undefined) payload.name = clamp(updates.name, 120);
-    if (updates.businessType !== undefined) payload.businessType = updates.businessType;
+    if (updates.ownerName !== undefined) payload.ownerName = clamp(updates.ownerName, 120) || 'Shop Owner';
+    if (updates.name !== undefined) payload.name = clamp(updates.name, 120) || 'My SM-STOCKS Shop';
+    if (updates.businessType !== undefined && BUSINESS_TYPES.includes(updates.businessType)) {
+      payload.businessType = updates.businessType;
+    }
     if (updates.phone !== undefined) payload.phone = clamp(updates.phone, 32);
     if (updates.address !== undefined) payload.address = clamp(updates.address, 240);
     if (updates.bankName !== undefined) payload.bankName = clamp(updates.bankName, 80);
     if (updates.accountNumber !== undefined) payload.accountNumber = clamp(updates.accountNumber, 24);
     if (updates.accountName !== undefined) payload.accountName = clamp(updates.accountName, 120);
     if (updates.privacyPinHash !== undefined) payload.privacyPinHash = clamp(updates.privacyPinHash, 128);
+    if (updates.cashiers !== undefined) payload.cashiers = mapCashiers(updates.cashiers);
     if (updates.receiptFooter !== undefined) payload.receiptFooter = clamp(updates.receiptFooter, 240);
     if (updates.openingCashFloat !== undefined) payload.openingCashFloat = safeNonNegative(updates.openingCashFloat);
     if (updates.openingCashFloatDate !== undefined) {
@@ -365,6 +457,9 @@ export async function adminLoadAllBusinesses(): Promise<Business[]> {
     const snap = await getDocs(q);
     return snap.docs.map((docSnap) => {
       const d = docSnap.data();
+      const resolvedExpiresAt = d.planExpiresTimestamp
+        ? tsToIso(d.planExpiresTimestamp)
+        : d.planExpiresAt || '';
       return {
         id: docSnap.id,
         ownerId: d.ownerId,
@@ -375,11 +470,13 @@ export async function adminLoadAllBusinesses(): Promise<Business[]> {
         phone: d.phone || '',
         address: d.address || '',
         plan: (d.plan || 'free') as PlanType,
-        planExpiresAt: d.planExpiresAt || '',
+        planExpiresAt: resolvedExpiresAt,
+        trialUsed: Boolean(d.trialUsed),
         bankName: d.bankName || '',
         accountNumber: d.accountNumber || '',
         accountName: d.accountName || '',
         privacyPinHash: d.privacyPinHash || '',
+        cashiers: mapCashiers(d.cashiers),
         receiptFooter: d.receiptFooter || '',
         openingCashFloat: typeof d.openingCashFloat === 'number' ? d.openingCashFloat : 0,
         openingCashFloatDate: d.openingCashFloatDate || '',
@@ -399,24 +496,33 @@ export async function adminSetBusinessPlan(input: {
   currentExpiresAt?: string;
   requestId?: string;
   adminNote?: string;
+  setTrialUsed?: boolean;
 }): Promise<{ plan: PlanType; planExpiresAt: string }> {
   const path = `businesses/${input.businessId}`;
   const days = Math.max(1, Math.round(input.durationDays ?? 30));
 
   let planExpiresAt = '';
+  let planExpiresTimestamp: Timestamp | null = null;
   if (input.plan !== 'free') {
     const existingMs = input.currentExpiresAt ? new Date(input.currentExpiresAt).getTime() : 0;
     const baseMs = Number.isFinite(existingMs) && existingMs > Date.now() ? existingMs : Date.now();
-    planExpiresAt = new Date(baseMs + days * 86400000).toISOString();
+    const targetMs = baseMs + days * 86400000;
+    planExpiresAt = new Date(targetMs).toISOString();
+    planExpiresTimestamp = Timestamp.fromMillis(targetMs);
   }
 
   try {
     const batch = writeBatch(db);
-    batch.update(doc(db, 'businesses', input.businessId), {
+    const bizUpdates: Record<string, unknown> = {
       plan: input.plan,
       planExpiresAt,
+      planExpiresTimestamp,
       updatedAt: serverTimestamp()
-    });
+    };
+    if (input.setTrialUsed !== undefined) {
+      bizUpdates.trialUsed = Boolean(input.setTrialUsed);
+    }
+    batch.update(doc(db, 'businesses', input.businessId), bizUpdates);
     if (input.requestId) {
       batch.update(doc(db, 'upgrade_requests', input.requestId), {
         status: 'approved',
@@ -618,6 +724,7 @@ export async function saveProduct(
     packName?: string;
     unitsPerPack?: number;
     packPrice?: number;
+    expiryDate?: string;
   }
 ): Promise<string> {
   const isEdit = Boolean(input.id);
@@ -628,12 +735,15 @@ export async function saveProduct(
   const sellingPrice = safeNonNegative(input.sellingPrice);
   const quantity = safeNonNegative(input.quantity);
   const minStockLevel = safeNonNegative(input.minStockLevel);
-  const name = clamp(input.name, 140);
-  const category = clamp(input.category || 'General', 80);
+  const name = clamp(input.name, 140) || 'Unnamed Product';
+  const category = clamp(input.category, 80) || 'General';
   const barcode = clamp(input.barcode, 64);
   const unitsPerPack = safeNonNegative(input.unitsPerPack ?? 0);
-  const packName = unitsPerPack > 1 ? clamp(input.packName || 'Carton', 40) : '';
+  const packName = unitsPerPack > 1 ? clamp(input.packName, 40) || 'Carton' : '';
   const packPrice = unitsPerPack > 1 ? safeNonNegative(input.packPrice ?? 0) : 0;
+  const expiryDate = /^\d{4}-\d{2}-\d{2}$/.test((input.expiryDate || '').trim())
+    ? (input.expiryDate || '').trim()
+    : '';
 
   try {
     if (isEdit) {
@@ -649,6 +759,7 @@ export async function saveProduct(
         packName,
         unitsPerPack,
         packPrice,
+        expiryDate,
         updatedAt: serverTimestamp()
       });
     } else {
@@ -668,6 +779,7 @@ export async function saveProduct(
         packName,
         unitsPerPack,
         packPrice,
+        expiryDate,
         createdAt: serverTimestamp(),
         updatedAt: serverTimestamp()
       });
@@ -728,6 +840,7 @@ export async function bulkImportProducts(
     sellingPrice?: number;
     quantity?: number;
     minStockLevel?: number;
+    expiryDate?: string;
   }>
 ): Promise<number> {
   const path = `businesses/${businessId}/products`;
@@ -741,12 +854,15 @@ export async function bulkImportProducts(
         const name = clamp(raw.name, 140);
         if (!name) continue;
         const productId = makeId('prod');
-        const category = clamp(raw.category || 'General', 80);
+        const category = clamp(raw.category, 80) || 'General';
         const barcode = clamp(raw.barcode, 64);
         const purchaseCost = safeNonNegative(raw.purchaseCost);
         const sellingPrice = safeNonNegative(raw.sellingPrice);
         const quantity = safeNonNegative(raw.quantity);
         const minStockLevel = safeNonNegative(raw.minStockLevel ?? 5);
+        const expiryDate = /^\d{4}-\d{2}-\d{2}$/.test((raw.expiryDate || '').trim())
+          ? (raw.expiryDate || '').trim()
+          : '';
 
         batch.set(doc(db, 'businesses', businessId, 'products', productId), {
           ownerId: businessId,
@@ -759,6 +875,7 @@ export async function bulkImportProducts(
           sellingPrice,
           quantity,
           minStockLevel,
+          ...(expiryDate ? { expiryDate } : {}),
           createdAt: serverTimestamp(),
           updatedAt: serverTimestamp()
         });
@@ -883,7 +1000,7 @@ export async function recordStockAdjustment(
   }
 }
 
-// --- Atomic POS Checkout (with optional Customer Debtor linking) ---
+// --- Atomic POS Checkout (with optional Customer Debtor linking & Cashier attribution) ---
 export async function completeSale(
   businessId: string,
   input: {
@@ -897,6 +1014,9 @@ export async function completeSale(
     customerName?: string;
     customerPhone?: string;
     existingCustomer?: Customer | null;
+    cashier?: { id: string; name: string } | null;
+    saleIdOverride?: string;
+    receiptNumberOverride?: string;
   }
 ): Promise<{ sale: Sale; items: SaleItem[] }> {
   const path = `businesses/${businessId}/sales`;
@@ -960,9 +1080,13 @@ export async function completeSale(
     120
   );
   const cleanCustomerPhone = clamp(input.existingCustomer?.phone || input.customerPhone || '', 32);
+  const cashierId = input.cashier?.id ? clamp(input.cashier.id, 64) : '';
+  const cashierName = input.cashier?.name ? clamp(input.cashier.name, 80) : '';
 
-  const saleId = makeId('sale');
-  const receiptNumber = `SP-${Date.now().toString().slice(-6)}${Math.floor(10 + Math.random() * 89)}`;
+  const saleId = input.saleIdOverride ? sanitizeDocId(input.saleIdOverride, 'sale') : makeId('sale');
+  const receiptNumber =
+    clamp(input.receiptNumberOverride, 64) ||
+    `SM-${Date.now().toString().slice(-6)}${Math.floor(10 + Math.random() * 89)}`;
   const nowIso = new Date().toISOString();
 
   let linkedCustomerId = input.existingCustomer?.id || '';
@@ -1008,6 +1132,8 @@ export async function completeSale(
           amount: safePositive(paidNow),
           paymentMethod: 'Cash',
           note: `Deposit on credit receipt ${receiptNumber}`,
+          ...(cashierId ? { cashierId } : {}),
+          ...(cashierName ? { cashierName } : {}),
           paymentDate: safeDateString(),
           createdAt: serverTimestamp()
         });
@@ -1031,6 +1157,8 @@ export async function completeSale(
       customerId: linkedCustomerId,
       customerName: cleanCustomerName,
       customerPhone: cleanCustomerPhone,
+      ...(cashierId ? { cashierId } : {}),
+      ...(cashierName ? { cashierName } : {}),
       status,
       createdAt: serverTimestamp(),
       updatedAt: serverTimestamp()
@@ -1139,6 +1267,8 @@ export async function completeSale(
         customerId: linkedCustomerId,
         customerName: cleanCustomerName,
         customerPhone: cleanCustomerPhone,
+        cashierId,
+        cashierName,
         status,
         createdAt: nowIso,
         updatedAt: nowIso
@@ -1169,7 +1299,7 @@ export async function saveCustomer(
   try {
     if (isEdit) {
       await updateDoc(doc(db, 'businesses', businessId, 'customers', customerId), {
-        name: clamp(input.name, 120),
+        name: clamp(input.name, 120) || 'Customer',
         phone: clamp(input.phone, 32),
         address: clamp(input.address, 240),
         creditLimit: safeNonNegative(input.creditLimit ?? 0),
@@ -1181,7 +1311,7 @@ export async function saveCustomer(
       await setDoc(doc(db, 'businesses', businessId, 'customers', customerId), {
         ownerId: businessId,
         businessId,
-        name: clamp(input.name, 120),
+        name: clamp(input.name, 120) || 'Customer',
         phone: clamp(input.phone, 32),
         address: clamp(input.address, 240),
         totalCredit: opening,
@@ -1216,6 +1346,7 @@ export async function recordCustomerRepayment(
     paymentMethod: RepaymentMethod;
     paymentDate?: string;
     note?: string;
+    cashier?: { id: string; name: string } | null;
   }
 ): Promise<number> {
   const path = `businesses/${businessId}/customers/${input.customer.id}`;
@@ -1225,6 +1356,8 @@ export async function recordCustomerRepayment(
   const appliedAmount = Math.min(amount, input.customer.balanceOwed > 0 ? input.customer.balanceOwed : amount);
   const newBalance = Math.max(0, input.customer.balanceOwed - appliedAmount);
   const newTotalPaid = safeNonNegative(input.customer.totalPaid + appliedAmount);
+  const cashierId = input.cashier?.id ? clamp(input.cashier.id, 64) : '';
+  const cashierName = input.cashier?.name ? clamp(input.cashier.name, 80) : '';
 
   try {
     const batch = writeBatch(db);
@@ -1241,6 +1374,8 @@ export async function recordCustomerRepayment(
       amount: appliedAmount,
       paymentMethod: input.paymentMethod,
       note: clamp(input.note || 'Debt repayment', 240),
+      ...(cashierId ? { cashierId } : {}),
+      ...(cashierName ? { cashierName } : {}),
       paymentDate: safeDateString(input.paymentDate),
       createdAt: serverTimestamp()
     });
@@ -1321,7 +1456,7 @@ export async function saveSupplier(
   try {
     if (isEdit) {
       await updateDoc(doc(db, 'businesses', businessId, 'suppliers', supplierId), {
-        name: clamp(input.name, 120),
+        name: clamp(input.name, 120) || 'Supplier',
         phone: clamp(input.phone, 32),
         email: clamp(input.email, 160),
         address: clamp(input.address, 240),
@@ -1332,7 +1467,7 @@ export async function saveSupplier(
       await setDoc(doc(db, 'businesses', businessId, 'suppliers', supplierId), {
         ownerId: businessId,
         businessId,
-        name: clamp(input.name, 120),
+        name: clamp(input.name, 120) || 'Supplier',
         phone: clamp(input.phone, 32),
         email: clamp(input.email, 160),
         address: clamp(input.address, 240),
@@ -1455,11 +1590,14 @@ export async function markAllNotificationsRead(
   if (!unread.length) return;
   const path = `businesses/${businessId}/notifications`;
   try {
-    const batch = writeBatch(db);
-    for (const n of unread) {
-      batch.update(doc(db, 'businesses', businessId, 'notifications', n.id), { isRead: true });
+    const CHUNK = 400;
+    for (let i = 0; i < unread.length; i += CHUNK) {
+      const batch = writeBatch(db);
+      for (const n of unread.slice(i, i + CHUNK)) {
+        batch.update(doc(db, 'businesses', businessId, 'notifications', n.id), { isRead: true });
+      }
+      await batch.commit();
     }
-    await batch.commit();
   } catch (error) {
     handleFirestoreError(error, OperationType.UPDATE, path);
   }
@@ -1547,7 +1685,7 @@ export async function applyStockCountAdjustments(
 
 // --- Full Shop JSON Backup & Safe Restore ---
 export interface ShopBackupFile {
-  app: 'StockPilot';
+  app: 'SM-STOCKS' | 'StockPilot';
   version: 1;
   exportedAt: string;
   business: Partial<Business>;
@@ -1559,7 +1697,7 @@ export async function fetchAllWorkspaceForBackup(business: Business): Promise<Sh
   const { privacyPinHash: _pin, ...safeBusiness } = business;
   void _pin;
   return {
-    app: 'StockPilot',
+    app: 'SM-STOCKS',
     version: 1,
     exportedAt: new Date().toISOString(),
     business: safeBusiness,
@@ -1614,21 +1752,20 @@ export async function restoreBackupToCloud(
     const ref = doc(db, 'businesses', businessId, 'products', id);
     const unitsPerPack = safeNonNegative(p.unitsPerPack ?? 0);
     const fields = {
-      name: clamp(p.name || 'Unnamed Product', 140),
-      category: clamp(p.category || 'General', 80),
+      name: clamp(p.name, 140) || 'Unnamed Product',
+      category: clamp(p.category, 80) || 'General',
       barcode: clamp(p.barcode, 64),
       imageUrl: clamp(p.imageUrl, 65000),
       purchaseCost: safeNonNegative(p.purchaseCost),
       sellingPrice: safeNonNegative(p.sellingPrice),
       quantity: safeNonNegative(p.quantity),
       minStockLevel: safeNonNegative(p.minStockLevel),
-      ...(unitsPerPack > 1
-        ? {
-            packName: clamp(p.packName || 'Carton', 40),
-            unitsPerPack,
-            packPrice: safeNonNegative(p.packPrice ?? 0)
-          }
-        : {}),
+      expiryDate: /^\d{4}-\d{2}-\d{2}$/.test(String(p.expiryDate || '').trim())
+        ? String(p.expiryDate).trim()
+        : '',
+      packName: unitsPerPack > 1 ? clamp(p.packName, 40) || 'Carton' : '',
+      unitsPerPack: unitsPerPack > 1 ? unitsPerPack : 0,
+      packPrice: unitsPerPack > 1 ? safeNonNegative(p.packPrice ?? 0) : 0,
       updatedAt: serverTimestamp()
     };
     if (existingProductIds.has(id)) {
@@ -1746,7 +1883,7 @@ export async function restoreBackupToCloud(
       batch.set(doc(db, 'businesses', businessId, 'sales', id), {
         ownerId: businessId,
         businessId,
-        receiptNumber: clamp(s.receiptNumber || `SP-BKP-${id.slice(-5)}`, 64),
+        receiptNumber: clamp(s.receiptNumber, 64) || `SM-BKP-${id.slice(-5)}`,
         totalAmount: safeNonNegative(s.totalAmount),
         totalCost: safeNonNegative(s.totalCost),
         subtotalAmount: safeNonNegative(s.subtotalAmount ?? s.totalAmount),
@@ -1760,6 +1897,8 @@ export async function restoreBackupToCloud(
         customerId: safeCid,
         customerName: clamp(s.customerName || 'Walk-in Customer', 120),
         customerPhone: clamp(s.customerPhone, 32),
+        ...(s.cashierId ? { cashierId: clamp(s.cashierId, 64) } : {}),
+        ...(s.cashierName ? { cashierName: clamp(s.cashierName, 80) } : {}),
         status: validStatus,
         ...(s.voidedAt ? { voidedAt: clamp(s.voidedAt, 40) } : {}),
         ...(s.voidReason ? { voidReason: clamp(s.voidReason, 200) } : {}),
@@ -1835,6 +1974,8 @@ export async function restoreBackupToCloud(
         amount: amt,
         paymentMethod: method,
         note: clamp(cp.note, 240),
+        ...(cp.cashierId ? { cashierId: clamp(cp.cashierId, 64) } : {}),
+        ...(cp.cashierName ? { cashierName: clamp(cp.cashierName, 80) } : {}),
         paymentDate: safeDateString(cp.paymentDate),
         createdAt: serverTimestamp()
       })

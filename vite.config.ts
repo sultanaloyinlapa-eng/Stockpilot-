@@ -20,9 +20,9 @@ export default defineConfig(({ command }) => {
         includeAssets: ['icon.svg', 'apple-touch-icon.png', 'pwa-192x192.png', 'pwa-512x512.png', 'pwa-maskable-512x512.png'],
         manifest: {
           id: '/',
-          name: 'StockPilot — Shop Inventory & POS',
-          short_name: 'StockPilot',
-          description: 'Offline-ready inventory, barcode POS, debtors book, and WhatsApp receipt app for Nigerian retail shops.',
+          name: 'SM-STOCKS — Shop Inventory & POS',
+          short_name: 'SM-STOCKS',
+          description: 'Offline-ready inventory, barcode POS, staff cashier PINs, debtors book, and WhatsApp receipt app for Nigerian retail shops.',
           theme_color: '#16A34A',
           background_color: '#F8FAFC',
           display: 'standalone',
@@ -56,7 +56,7 @@ export default defineConfig(({ command }) => {
           skipWaiting: true,
           globPatterns: ['**/*.{js,css,html,ico,png,svg,woff,woff2}'],
           navigateFallback: '/index.html',
-          navigateFallbackDenylist: [/^\/api\//, /^\/version\.json$/],
+          navigateFallbackDenylist: [/^\/api\//, /^\/version\.json$/, /^\/__\//],
           maximumFileSizeToCacheInBytes: 5 * 1024 * 1024,
           runtimeCaching: [
             {

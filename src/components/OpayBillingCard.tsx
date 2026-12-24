@@ -9,40 +9,65 @@ import {
   MessageCircle,
   Send,
   ShieldCheck,
+  Sparkles,
   XCircle
 } from 'lucide-react';
 import type { Business, PlanType, UpgradeRequest } from '../lib/types';
 import {
   getEffectivePlan,
+  getPlanDaysRemaining,
   isPlanExpired,
+  isTrialEligible,
   OPAY_ACCOUNT,
   PLAN_LIST,
-  PLAN_MAP
+  PLAN_MAP,
+  STARTER_TRIAL_DAYS
 } from '../lib/plans';
-import { loadMyUpgradeRequests, submitUpgradeRequest } from '../lib/store';
+import { loadMyUpgradeRequests, startStarterTrial, submitUpgradeRequest } from '../lib/store';
 import { extractFirebaseErrorMessage } from '../lib/firebase';
 import { buildWhatsAppUrl, formatNaira } from '../lib/whatsapp';
+import { PlanComparisonTable } from './PlanComparisonTable';
 
 export default function OpayBillingCard({
   business,
+  preferredPlan,
+  onStartTrial,
   showToast
 }: {
   business: Business;
+  preferredPlan?: Exclude<PlanType, 'free'>;
+  onStartTrial?: () => Promise<void>;
   showToast: (msg: string, type?: 'success' | 'error') => void;
 }) {
   const effectivePlan = getEffectivePlan(business);
   const expired = isPlanExpired(business);
+  const daysLeft = getPlanDaysRemaining(business);
+  const trialEligible = isTrialEligible(business);
 
   const [selectedPlan, setSelectedPlan] = useState<Exclude<PlanType, 'free'>>(
-    effectivePlan !== 'free' ? effectivePlan : 'starter'
+    preferredPlan || (effectivePlan !== 'free' ? effectivePlan : 'starter')
   );
   const [copiedField, setCopiedField] = useState<'account' | 'all' | null>(null);
   const [senderName, setSenderName] = useState(business.ownerName || '');
   const [transferNote, setTransferNote] = useState('');
   const [submitting, setSubmitting] = useState(false);
+  const [startingTrial, setStartingTrial] = useState(false);
   const [requests, setRequests] = useState<UpgradeRequest[]>([]);
   const [loadingRequests, setLoadingRequests] = useState(false);
   const [lastSubmitted, setLastSubmitted] = useState<UpgradeRequest | null>(null);
+  const [showMatrix, setShowMatrix] = useState(false);
+
+  useEffect(() => {
+    if (preferredPlan) {
+      setSelectedPlan(preferredPlan);
+    }
+  }, [preferredPlan]);
+
+  useEffect(() => {
+    if (!senderName && business.ownerName) {
+      setSenderName(business.ownerName);
+    }
+  }, [business.ownerName, senderName]);
 
   useEffect(() => {
     let cancelled = false;
@@ -89,7 +114,7 @@ export default function OpayBillingCard({
   const proofMessage = [
     `Hello ${OPAY_ACCOUNT.accountName},`,
     '',
-    `I have made a bank transfer for StockPilot *${chosenPlan.name} Plan* (${formatNaira(chosenPlan.price)}/month).`,
+    `I have made a bank transfer for SM-STOCKS *${chosenPlan.name} Plan* (${formatNaira(chosenPlan.price)}/month).`,
     '',
     `Shop Name: ${business.name}`,
     `Owner Name: ${business.ownerName}`,
@@ -131,6 +156,22 @@ export default function OpayBillingCard({
     }
   };
 
+  const handleActivateTrial = async () => {
+    setStartingTrial(true);
+    try {
+      if (onStartTrial) {
+        await onStartTrial();
+      } else {
+        await startStarterTrial(business.id);
+        showToast(`${STARTER_TRIAL_DAYS}-day Starter trial activated!`, 'success');
+      }
+    } catch (err) {
+      showToast(extractFirebaseErrorMessage(err), 'error');
+    } finally {
+      setStartingTrial(false);
+    }
+  };
+
   return (
     <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
       <div className="flex flex-wrap items-start justify-between gap-3">
@@ -141,7 +182,7 @@ export default function OpayBillingCard({
           <div>
             <h3 className="text-sm font-bold text-slate-900">Plan &amp; OPay Transfer Billing</h3>
             <p className="text-xs text-slate-500">
-              Upgrade by transferring to OPay, submitting your request here, and sending proof on WhatsApp.
+              Start your free trial or upgrade by transferring to OPay and sending proof on WhatsApp.
             </p>
           </div>
         </div>
@@ -150,8 +191,9 @@ export default function OpayBillingCard({
             Active: {activePlanInfo.name}
           </span>
           {effectivePlan !== 'free' && business.planExpiresAt && (
-            <p className="text-[10px] text-slate-500 mt-1">
-              Valid until{' '}
+            <p className="text-[10px] text-slate-500 mt-1 tabular-nums">
+              {daysLeft !== null ? `${daysLeft} day${daysLeft === 1 ? '' : 's'} left • ` : ''}
+              Until{' '}
               {new Date(business.planExpiresAt).toLocaleDateString('en-NG', {
                 day: '2-digit',
                 month: 'short',
@@ -161,6 +203,30 @@ export default function OpayBillingCard({
           )}
         </div>
       </div>
+
+      {trialEligible && (
+        <div className="p-4 rounded-xl bg-slate-900 text-white flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start gap-2.5">
+            <div className="w-8 h-8 rounded-lg bg-emerald-500/20 text-emerald-400 flex items-center justify-center shrink-0 mt-0.5">
+              <Sparkles className="w-4 h-4" />
+            </div>
+            <div>
+              <p className="text-xs font-extrabold">Try Starter Free for {STARTER_TRIAL_DAYS} Days</p>
+              <p className="text-[11px] text-slate-300 mt-0.5">
+                Unlock unlimited products, carton/piece pricing, expenses &amp; WhatsApp receipts immediately — no card or transfer needed.
+              </p>
+            </div>
+          </div>
+          <button
+            type="button"
+            disabled={startingTrial}
+            onClick={handleActivateTrial}
+            className="px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-500 disabled:opacity-60 whitespace-nowrap shrink-0"
+          >
+            {startingTrial ? 'Activating Trial…' : `Start ${STARTER_TRIAL_DAYS}-Day Free Trial`}
+          </button>
+        </div>
+      )}
 
       {expired && business.planExpiresAt && (
         <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 flex items-start gap-2 text-xs text-amber-900">
@@ -237,6 +303,28 @@ export default function OpayBillingCard({
         })}
       </div>
 
+      <div className="flex items-center justify-between gap-2 pt-0.5">
+        <p className="text-[11px] text-slate-500">Compare every feature unlocked across plans</p>
+        <button
+          type="button"
+          onClick={() => setShowMatrix((v) => !v)}
+          className="text-xs font-bold text-emerald-700 hover:text-emerald-800 hover:underline"
+        >
+          {showMatrix ? 'Hide Plan Comparison' : 'Compare All Plan Features →'}
+        </button>
+      </div>
+
+      {showMatrix && (
+        <PlanComparisonTable
+          compact
+          activePlan={effectivePlan}
+          selectedPlan={selectedPlan}
+          onSelectPlan={(plan) => {
+            if (plan !== 'free') setSelectedPlan(plan);
+          }}
+        />
+      )}
+
       {/* OPay Account Details Box */}
       <div className="p-4 rounded-xl bg-emerald-50/70 border border-emerald-200 space-y-3.5">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -245,7 +333,7 @@ export default function OpayBillingCard({
               Step 1 — Transfer {formatNaira(chosenPlan.price)} for {chosenPlan.name} Plan (30 Days)
             </p>
             <p className="text-[11px] text-emerald-800">
-              Pay directly into the official StockPilot OPay account below:
+              Pay directly into the official SM-STOCKS OPay account below:
             </p>
           </div>
           <button

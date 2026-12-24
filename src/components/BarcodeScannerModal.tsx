@@ -16,6 +16,8 @@ export default function BarcodeScannerModal({
   const containerIdRef = useRef(`barcode-reader-${Math.random().toString(36).slice(2, 8)}`);
   const scannerRef = useRef<Html5Qrcode | null>(null);
   const handledRef = useRef(false);
+  const onScanRef = useRef(onScan);
+  onScanRef.current = onScan;
 
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [manualCode, setManualCode] = useState('');
@@ -50,7 +52,7 @@ export default function BarcodeScannerModal({
             scanner
               .stop()
               .catch(() => {})
-              .finally(() => onScan(trimmed));
+              .finally(() => onScanRef.current(trimmed));
           },
           () => {
             // Frame scan miss is normal; stay silent
@@ -85,7 +87,7 @@ export default function BarcodeScannerModal({
         });
       }
     };
-  }, [onScan]);
+  }, []);
 
   const handleManualSubmit = (e: React.FormEvent) => {
     e.preventDefault();

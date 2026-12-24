@@ -6,6 +6,7 @@ import {
   RefreshCw,
   Search,
   ShieldCheck,
+  Sparkles,
   Store,
   XCircle
 } from 'lucide-react';
@@ -16,7 +17,7 @@ import {
   adminRejectUpgradeRequest,
   adminSetBusinessPlan
 } from '../lib/store';
-import { getEffectivePlan, isPlanExpired, PLAN_MAP } from '../lib/plans';
+import { getEffectivePlan, getPlanDaysRemaining, isPlanExpired, PLAN_MAP } from '../lib/plans';
 import { extractFirebaseErrorMessage } from '../lib/firebase';
 import { formatNaira } from '../lib/whatsapp';
 
@@ -38,6 +39,12 @@ export default function AdminUpgradesTab({
   const [reqFilter, setReqFilter] = useState<'pending' | 'all'>('pending');
   const [shopSearch, setShopSearch] = useState('');
   const [notesByReq, setNotesByReq] = useState<Record<string, string>>({});
+  const [durationDays, setDurationDays] = useState<7 | 30 | 90>(30);
+
+  const onPendingCountRef = React.useRef(onPendingCountChange);
+  onPendingCountRef.current = onPendingCountChange;
+  const showToastRef = React.useRef(showToast);
+  showToastRef.current = showToast;
 
   const loadAdminData = useCallback(async () => {
     setLoading(true);
@@ -48,13 +55,13 @@ export default function AdminUpgradesTab({
       ]);
       setRequests(reqs);
       setBusinesses(bizList);
-      onPendingCountChange?.(reqs.filter((r) => r.status === 'pending').length);
+      onPendingCountRef.current?.(reqs.filter((r) => r.status === 'pending').length);
     } catch (err) {
-      showToast(extractFirebaseErrorMessage(err), 'error');
+      showToastRef.current(extractFirebaseErrorMessage(err), 'error');
     } finally {
       setLoading(false);
     }
-  }, [onPendingCountChange, showToast]);
+  }, []);
 
   useEffect(() => {
     void loadAdminData();
@@ -127,26 +134,34 @@ export default function AdminUpgradesTab({
     }
   };
 
-  const handleSetShopPlan = async (biz: Business, plan: PlanType) => {
-    setBusyId(`${biz.id}:${plan}`);
+  const handleSetShopPlan = async (
+    biz: Business,
+    plan: PlanType,
+    overrideDays?: number,
+    markTrialUsed?: boolean
+  ) => {
+    const days = overrideDays ?? durationDays;
+    setBusyId(`${biz.id}:${plan}:${days}`);
     try {
       const result = await adminSetBusinessPlan({
         businessId: biz.id,
         plan,
-        durationDays: 30,
-        currentExpiresAt: biz.plan === plan ? biz.planExpiresAt : undefined
+        durationDays: days,
+        currentExpiresAt: biz.plan === plan ? biz.planExpiresAt : undefined,
+        setTrialUsed: markTrialUsed
       });
       if (biz.id === currentBusiness.id) {
         onCurrentBusinessUpdated({
           ...currentBusiness,
           plan: result.plan,
-          planExpiresAt: result.planExpiresAt
+          planExpiresAt: result.planExpiresAt,
+          trialUsed: markTrialUsed !== undefined ? markTrialUsed : currentBusiness.trialUsed
         });
       }
       showToast(
         plan === 'free'
           ? `${biz.name} moved to Free plan`
-          : `${biz.name} set to ${PLAN_MAP[plan].name} (+30 days)`,
+          : `${biz.name} set to ${PLAN_MAP[plan].name} (+${days}d)`,
         'success'
       );
       await loadAdminData();
@@ -335,18 +350,34 @@ export default function AdminUpgradesTab({
           <div>
             <h4 className="text-sm font-bold text-slate-900">All Shop Workspaces ({businesses.length})</h4>
             <p className="text-[11px] text-slate-500">
-              Search any user by email or shop name to activate, extend (+30 days), or downgrade directly.
+              Search any user by email or shop name to activate, extend, grant a 7-day trial, or downgrade.
             </p>
           </div>
-          <div className="relative w-full sm:w-64">
-            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
-            <input
-              type="text"
-              value={shopSearch}
-              onChange={(e) => setShopSearch(e.target.value)}
-              placeholder="Search email, owner, or shop..."
-              className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-xl"
-            />
+          <div className="flex flex-wrap items-center gap-2">
+            <div className="flex items-center gap-1 p-1 bg-slate-100 rounded-xl">
+              {([7, 30, 90] as const).map((d) => (
+                <button
+                  key={d}
+                  type="button"
+                  onClick={() => setDurationDays(d)}
+                  className={`px-2.5 py-1 rounded-lg text-[11px] font-bold ${
+                    durationDays === d ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600'
+                  }`}
+                >
+                  +{d}d
+                </button>
+              ))}
+            </div>
+            <div className="relative w-full sm:w-64">
+              <Search className="w-4 h-4 text-slate-400 absolute left-3 top-1/2 -translate-y-1/2" />
+              <input
+                type="text"
+                value={shopSearch}
+                onChange={(e) => setShopSearch(e.target.value)}
+                placeholder="Search email, owner, or shop..."
+                className="w-full pl-9 pr-3 py-2 text-xs border border-slate-300 rounded-xl"
+              />
+            </div>
           </div>
         </div>
 
@@ -357,6 +388,8 @@ export default function AdminUpgradesTab({
             {filteredBusinesses.map((biz) => {
               const eff = getEffectivePlan(biz);
               const exp = isPlanExpired(biz);
+              const daysLeft = getPlanDaysRemaining(biz);
+              const trialKey = `${biz.id}:starter:7`;
               return (
                 <div
                   key={biz.id}
@@ -380,6 +413,11 @@ export default function AdminUpgradesTab({
                       >
                         {PLAN_MAP[eff].name}
                       </span>
+                      {biz.trialUsed && (
+                        <span className="px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 text-[10px] font-bold">
+                          Trial Used
+                        </span>
+                      )}
                       {exp && (
                         <span className="px-2 py-0.5 rounded-md bg-red-50 text-red-700 text-[10px] font-bold">
                           Expired
@@ -389,21 +427,32 @@ export default function AdminUpgradesTab({
                     <p className="text-xs text-slate-600 truncate">
                       {biz.ownerName} • {biz.ownerEmail}
                     </p>
-                    <p className="text-[11px] text-slate-400">
+                    <p className="text-[11px] text-slate-400 tabular-nums">
                       {biz.plan !== 'free' && biz.planExpiresAt
                         ? `Plan expires: ${new Date(biz.planExpiresAt).toLocaleDateString('en-NG', {
                             day: '2-digit',
                             month: 'short',
                             year: 'numeric'
-                          })}`
+                          })}${daysLeft !== null ? ` (${daysLeft}d left)` : ''}`
                         : 'Free tier'}
                     </p>
                   </div>
 
                   <div className="flex flex-wrap items-center gap-1.5 shrink-0">
+                    {eff === 'free' && (
+                      <button
+                        type="button"
+                        disabled={busyId === trialKey}
+                        onClick={() => handleSetShopPlan(biz, 'starter', 7, true)}
+                        className="inline-flex items-center gap-1 px-2.5 py-1.5 rounded-lg text-[11px] font-bold border border-slate-900 bg-slate-900 text-white hover:bg-slate-800 disabled:opacity-50"
+                      >
+                        <Sparkles className="w-3 h-3 text-emerald-400" />
+                        {busyId === trialKey ? 'Saving…' : '7d Trial'}
+                      </button>
+                    )}
                     {(['free', 'starter', 'business', 'premium'] as PlanType[]).map((tier) => {
                       const isThis = eff === tier;
-                      const key = `${biz.id}:${tier}`;
+                      const key = `${biz.id}:${tier}:${durationDays}`;
                       return (
                         <button
                           key={tier}
@@ -421,7 +470,7 @@ export default function AdminUpgradesTab({
                             ? 'Saving…'
                             : tier === 'free'
                             ? 'Free'
-                            : `${PLAN_MAP[tier].name} +30d`}
+                            : `${PLAN_MAP[tier].name} +${durationDays}d`}
                         </button>
                       );
                     })}

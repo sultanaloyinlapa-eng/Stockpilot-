@@ -21,7 +21,7 @@ export default class ErrorBoundary extends React.Component<{ children: React.Rea
   }
 
   componentDidCatch(error: Error, info: React.ErrorInfo): void {
-    console.error('StockPilot ErrorBoundary caught:', error, info);
+    console.error('SM-STOCKS ErrorBoundary caught:', error, info);
   }
 
   render() {

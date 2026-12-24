@@ -384,7 +384,7 @@ async function startServer() {
         app.use(viteServer.middlewares);
       } catch {
         app.get('*', (_req, res) => {
-          res.send('StockPilot API & Server running.');
+          res.send('SM-STOCKS API & Server running.');
         });
       }
     }
@@ -392,7 +392,7 @@ async function startServer() {
 
   const port = Number(process.env.PORT) || 3000;
   app.listen(port, '0.0.0.0', () => {
-    console.log(`StockPilot server running on http://0.0.0.0:${port}`);
+    console.log(`SM-STOCKS server running on http://0.0.0.0:${port}`);
   });
 }
 

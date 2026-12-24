@@ -55,7 +55,7 @@ service cloud.firestore {
     // --- Validation Blueprints (Anti-Update-Gap) ---
     function isValidBusiness(data, businessId) {
       return data.keys().hasAll(['ownerId', 'ownerName', 'ownerEmail', 'name', 'businessType', 'phone', 'address', 'plan', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'ownerName', 'ownerEmail', 'name', 'businessType', 'phone', 'address', 'plan', 'planExpiresAt', 'bankName', 'accountNumber', 'accountName', 'privacyPinHash', 'receiptFooter', 'openingCashFloat', 'openingCashFloatDate', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'ownerName', 'ownerEmail', 'name', 'businessType', 'phone', 'address', 'plan', 'planExpiresAt', 'planExpiresTimestamp', 'trialUsed', 'bankName', 'accountNumber', 'accountName', 'privacyPinHash', 'cashiers', 'receiptFooter', 'openingCashFloat', 'openingCashFloatDate', 'createdAt', 'updatedAt'])
         && data.ownerId is string && data.ownerId == businessId
         && data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 120
         && data.ownerEmail is string && data.ownerEmail.size() >= 3 && data.ownerEmail.size() <= 200
@@ -65,10 +65,13 @@ service cloud.firestore {
         && data.address is string && data.address.size() <= 240
         && data.plan in ['free', 'starter', 'business', 'premium']
         && (!('planExpiresAt' in data) || (data.planExpiresAt is string && data.planExpiresAt.size() <= 40))
+        && (!('planExpiresTimestamp' in data) || data.planExpiresTimestamp == null || data.planExpiresTimestamp is timestamp)
+        && (!('trialUsed' in data) || data.trialUsed is bool)
         && (!('bankName' in data) || (data.bankName is string && data.bankName.size() <= 80))
         && (!('accountNumber' in data) || (data.accountNumber is string && data.accountNumber.size() <= 24))
         && (!('accountName' in data) || (data.accountName is string && data.accountName.size() <= 120))
         && (!('privacyPinHash' in data) || (data.privacyPinHash is string && data.privacyPinHash.size() <= 128))
+        && (!('cashiers' in data) || (data.cashiers is list && data.cashiers.size() <= 10))
         && (!('receiptFooter' in data) || (data.receiptFooter is string && data.receiptFooter.size() <= 240))
         && (!('openingCashFloat' in data) || isValidNumber(data.openingCashFloat))
         && (!('openingCashFloatDate' in data) || (data.openingCashFloatDate is string && (data.openingCashFloatDate.size() == 0 || isDateString(data.openingCashFloatDate))))
@@ -101,7 +104,7 @@ service cloud.firestore {
 
     function isValidProduct(data, businessId) {
       return data.keys().hasAll(['ownerId', 'businessId', 'name', 'category', 'barcode', 'imageUrl', 'purchaseCost', 'sellingPrice', 'quantity', 'minStockLevel', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'businessId', 'name', 'category', 'barcode', 'imageUrl', 'purchaseCost', 'sellingPrice', 'quantity', 'minStockLevel', 'packName', 'unitsPerPack', 'packPrice', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'businessId', 'name', 'category', 'barcode', 'imageUrl', 'purchaseCost', 'sellingPrice', 'quantity', 'minStockLevel', 'packName', 'unitsPerPack', 'packPrice', 'expiryDate', 'createdAt', 'updatedAt'])
         && data.ownerId is string && data.ownerId == request.auth.uid
         && data.businessId is string && data.businessId == businessId
         && data.name is string && data.name.size() >= 1 && data.name.size() <= 140
@@ -115,6 +118,7 @@ service cloud.firestore {
         && (!('packName' in data) || (data.packName is string && data.packName.size() <= 40))
         && (!('unitsPerPack' in data) || isValidNumber(data.unitsPerPack))
         && (!('packPrice' in data) || isValidNumber(data.packPrice))
+        && (!('expiryDate' in data) || (data.expiryDate is string && (data.expiryDate.size() == 0 || isDateString(data.expiryDate))))
         && data.createdAt is timestamp
         && data.updatedAt is timestamp;
     }
@@ -138,7 +142,7 @@ service cloud.firestore {
 
     function isValidSale(data, businessId) {
       return data.keys().hasAll(['ownerId', 'businessId', 'receiptNumber', 'totalAmount', 'totalCost', 'amountPaid', 'balanceDue', 'paymentMethod', 'customerId', 'customerName', 'customerPhone', 'status', 'createdAt', 'updatedAt'])
-        && data.keys().hasOnly(['ownerId', 'businessId', 'receiptNumber', 'totalAmount', 'totalCost', 'subtotalAmount', 'discountAmount', 'splitCash', 'splitTransfer', 'splitPos', 'amountPaid', 'balanceDue', 'paymentMethod', 'customerId', 'customerName', 'customerPhone', 'status', 'voidedAt', 'voidReason', 'createdAt', 'updatedAt'])
+        && data.keys().hasOnly(['ownerId', 'businessId', 'receiptNumber', 'totalAmount', 'totalCost', 'subtotalAmount', 'discountAmount', 'splitCash', 'splitTransfer', 'splitPos', 'amountPaid', 'balanceDue', 'paymentMethod', 'customerId', 'customerName', 'customerPhone', 'cashierId', 'cashierName', 'status', 'voidedAt', 'voidReason', 'createdAt', 'updatedAt'])
         && data.ownerId is string && data.ownerId == request.auth.uid
         && data.businessId is string && data.businessId == businessId
         && data.receiptNumber is string && data.receiptNumber.size() >= 1 && data.receiptNumber.size() <= 64
@@ -155,6 +159,8 @@ service cloud.firestore {
         && isOptionalId(data.customerId)
         && data.customerName is string && data.customerName.size() <= 120
         && data.customerPhone is string && data.customerPhone.size() <= 32
+        && (!('cashierId' in data) || isOptionalId(data.cashierId))
+        && (!('cashierName' in data) || (data.cashierName is string && data.cashierName.size() <= 80))
         && data.status in ['paid', 'partial', 'credit', 'voided']
         && (!('voidedAt' in data) || (data.voidedAt is string && data.voidedAt.size() <= 40))
         && (!('voidReason' in data) || (data.voidReason is string && data.voidReason.size() <= 200))
@@ -252,7 +258,7 @@ service cloud.firestore {
 
     function isValidCustomerPayment(data, businessId) {
       return data.keys().hasAll(['ownerId', 'businessId', 'customerId', 'customerName', 'amount', 'paymentMethod', 'note', 'paymentDate', 'createdAt'])
-        && data.keys().hasOnly(['ownerId', 'businessId', 'customerId', 'customerName', 'amount', 'paymentMethod', 'note', 'paymentDate', 'createdAt'])
+        && data.keys().hasOnly(['ownerId', 'businessId', 'customerId', 'customerName', 'amount', 'paymentMethod', 'note', 'cashierId', 'cashierName', 'paymentDate', 'createdAt'])
         && data.ownerId is string && data.ownerId == request.auth.uid
         && data.businessId is string && data.businessId == businessId
         && isValidId(data.customerId)
@@ -260,6 +266,8 @@ service cloud.firestore {
         && data.amount is number && data.amount > 0 && data.amount <= 100000000000
         && data.paymentMethod in ['Cash', 'Bank Transfer', 'POS']
         && data.note is string && data.note.size() <= 240
+        && (!('cashierId' in data) || isOptionalId(data.cashierId))
+        && (!('cashierName' in data) || (data.cashierName is string && data.cashierName.size() <= 80))
         && isDateString(data.paymentDate)
         && data.createdAt is timestamp;
     }
@@ -314,6 +322,9 @@ service cloud.firestore {
         && isValidBusiness(incoming(), businessId)
         && incoming().plan == 'free'
         && (!('planExpiresAt' in incoming()) || incoming().planExpiresAt == '')
+        && (!('planExpiresTimestamp' in incoming()) || incoming().planExpiresTimestamp == null)
+        && (!('trialUsed' in incoming()) || incoming().trialUsed == false)
+        && (!('cashiers' in incoming()) || incoming().cashiers.size() == 0)
         && incoming().createdAt == request.time
         && incoming().updatedAt == request.time;
       allow update: if isValidId(businessId)
@@ -323,9 +334,18 @@ service cloud.firestore {
         && incoming().updatedAt == request.time
         && (
           (isBusinessOwner(businessId)
-            && incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'name', 'businessType', 'phone', 'address', 'bankName', 'accountNumber', 'accountName', 'privacyPinHash', 'receiptFooter', 'openingCashFloat', 'openingCashFloatDate', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['ownerName', 'name', 'businessType', 'phone', 'address', 'bankName', 'accountNumber', 'accountName', 'privacyPinHash', 'cashiers', 'receiptFooter', 'openingCashFloat', 'openingCashFloatDate', 'updatedAt']))
+          || (isBusinessOwner(businessId)
+            && existing().plan == 'free'
+            && (!('trialUsed' in existing()) || existing().trialUsed == false)
+            && incoming().plan == 'starter'
+            && incoming().trialUsed == true
+            && incoming().planExpiresTimestamp is timestamp
+            && incoming().planExpiresTimestamp > request.time
+            && incoming().planExpiresTimestamp <= request.time + duration.value(7, 'd') + duration.value(12, 'h')
+            && incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'trialUsed', 'planExpiresAt', 'planExpiresTimestamp', 'updatedAt']))
           || (isAdmin()
-            && incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'planExpiresAt', 'updatedAt']))
+            && incoming().diff(existing()).affectedKeys().hasOnly(['plan', 'planExpiresAt', 'planExpiresTimestamp', 'trialUsed', 'updatedAt']))
         );
       allow delete: if false;
 
@@ -347,7 +367,7 @@ service cloud.firestore {
           && incoming().createdAt == existing().createdAt
           && incoming().updatedAt == request.time
           && (
-            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'barcode', 'imageUrl', 'purchaseCost', 'sellingPrice', 'quantity', 'minStockLevel', 'packName', 'unitsPerPack', 'packPrice', 'updatedAt'])
+            incoming().diff(existing()).affectedKeys().hasOnly(['name', 'category', 'barcode', 'imageUrl', 'purchaseCost', 'sellingPrice', 'quantity', 'minStockLevel', 'packName', 'unitsPerPack', 'packPrice', 'expiryDate', 'updatedAt'])
             || incoming().diff(existing()).affectedKeys().hasOnly(['quantity', 'updatedAt'])
           );
         allow delete: if isValidId(businessId) && isValidId(productId) && isBusinessOwner(businessId);

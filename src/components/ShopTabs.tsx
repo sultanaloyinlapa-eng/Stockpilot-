@@ -28,7 +28,12 @@ import {
   PackageX,
   Landmark,
   ClipboardCheck,
-  DatabaseBackup
+  DatabaseBackup,
+  Crown,
+  ArrowRight,
+  Users,
+  UserCheck,
+  CalendarClock
 } from 'lucide-react';
 import {
   ResponsiveContainer,
@@ -47,6 +52,7 @@ import {
   EXPENSE_CATEGORIES,
   type Business,
   type BusinessType,
+  type CashierProfile,
   type Expense,
   type ExpenseCategory,
   type Product,
@@ -62,6 +68,7 @@ import {
   bulkImportProducts,
   deleteExpense,
   fetchAllWorkspaceForBackup,
+  hashCashierPin,
   hashPrivacyPin,
   recordSupplierPayment,
   recordSupplierPurchase,
@@ -71,13 +78,28 @@ import {
   updateBusiness,
   type ShopBackupFile
 } from '../lib/store';
-import { formatNaira, formatStockDisplay } from '../lib/whatsapp';
+import {
+  formatNaira,
+  formatStockDisplay,
+  getDaysUntilDate,
+  isExpiredDate,
+  isExpiringSoonDate,
+  toLocalDateKey,
+  toLocalMonthKey
+} from '../lib/whatsapp';
 import { extractFirebaseErrorMessage } from '../lib/firebase';
-import { getEffectivePlan, hasPlanAccess, type FeatureGateKey } from '../lib/plans';
+import {
+  getEffectivePlan,
+  hasPlanAccess,
+  isTrialEligible,
+  maxCashiersForPlan,
+  PLAN_MAP,
+  STARTER_TRIAL_DAYS,
+  type FeatureGateKey
+} from '../lib/plans';
 import { PWAInstallButton, CheckUpdatesButton } from './PWAInstall';
 import { PinUnlockGate } from './PrivacyPinModal';
 import FaqSection from './FaqSection';
-import OpayBillingCard from './OpayBillingCard';
 
 const EXPENSE_COLORS = ['#16A34A', '#0EA5E9', '#D97706', '#DC2626', '#6366F1', '#0D9488', '#64748B'];
 
@@ -87,6 +109,7 @@ export function InventoryTab({
   stockMovements,
   canStockCount = true,
   canWhatsappRestock = true,
+  canTrackExpiry = true,
   onRequireUpgrade,
   onAdjustProduct,
   onOpenQuickAdjust,
@@ -97,6 +120,7 @@ export function InventoryTab({
   stockMovements: StockMovement[];
   canStockCount?: boolean;
   canWhatsappRestock?: boolean;
+  canTrackExpiry?: boolean;
   onRequireUpgrade?: (gate: FeatureGateKey) => void;
   onAdjustProduct: (product: Product) => void;
   onOpenQuickAdjust: () => void;
@@ -110,6 +134,12 @@ export function InventoryTab({
   const lowStockCount = products.filter((p) => p.quantity > 0 && p.quantity <= p.minStockLevel).length;
   const outOfStockCount = products.filter((p) => p.quantity === 0).length;
   const totalValuation = products.reduce((sum, p) => sum + p.quantity * p.purchaseCost, 0);
+  const expiryWatchlist = useMemo(() => {
+    if (!canTrackExpiry) return [];
+    return products
+      .filter((p) => p.quantity > 0 && (isExpiredDate(p.expiryDate) || isExpiringSoonDate(p.expiryDate, 30)))
+      .sort((a, b) => (a.expiryDate || '').localeCompare(b.expiryDate || ''));
+  }, [products, canTrackExpiry]);
 
   const filteredMovements = useMemo(() => {
     return stockMovements.filter((m) => {
@@ -247,6 +277,45 @@ export function InventoryTab({
         </div>
       )}
 
+      {/* Expiry Watchlist (Starter+) */}
+      {canTrackExpiry && expiryWatchlist.length > 0 && (
+        <div className="bg-red-50/70 border border-red-200 rounded-xl p-4 space-y-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 text-red-900 font-bold text-sm">
+              <CalendarClock className="w-4 h-4 text-red-600" />
+              Shelf-Life Watchlist ({expiryWatchlist.length})
+            </div>
+            <span className="text-[11px] font-medium text-red-700">Expired or within 30 days</span>
+          </div>
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2">
+            {expiryWatchlist.slice(0, 6).map((p) => {
+              const days = getDaysUntilDate(p.expiryDate);
+              const expired = days !== null && days < 0;
+              return (
+                <div
+                  key={p.id}
+                  className="bg-white border border-red-200 rounded-lg px-3 py-2 flex items-center justify-between gap-2"
+                >
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-900 truncate">{p.name}</p>
+                    <p className={`text-[11px] font-semibold ${expired ? 'text-red-600' : 'text-amber-700'}`}>
+                      {expired ? `Expired (${p.expiryDate})` : days === 0 ? 'Expires today' : `Expires in ${days}d (${p.expiryDate})`}
+                    </p>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => onAdjustProduct(p)}
+                    className="px-2.5 py-1.5 rounded-lg border border-slate-200 text-slate-700 text-[11px] font-semibold hover:bg-slate-50 shrink-0"
+                  >
+                    Write Off
+                  </button>
+                </div>
+              );
+            })}
+          </div>
+        </div>
+      )}
+
       {/* Movement History */}
       <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
         <div className="p-4 border-b border-slate-200 flex flex-col sm:flex-row gap-3 sm:items-center justify-between">
@@ -309,14 +378,14 @@ export function InventoryTab({
                     <td className="py-3 px-4 font-semibold text-slate-900">{m.productName}</td>
                     <td className="py-3 px-4">
                       <span
-                        className={`inline-block px-2 py-0.5 rounded-md text-[10px] font-bold uppercase ${
+                        className={`text-[11px] font-bold uppercase tracking-wide ${
                           m.type === 'purchase' || m.type === 'returned'
-                            ? 'bg-emerald-50 text-emerald-700'
+                            ? 'text-emerald-700'
                             : m.type === 'damaged'
-                            ? 'bg-red-50 text-red-700'
+                            ? 'text-red-600'
                             : m.type === 'sale'
-                            ? 'bg-sky-50 text-sky-700'
-                            : 'bg-slate-100 text-slate-700'
+                            ? 'text-sky-700'
+                            : 'text-slate-600'
                         }`}
                       >
                         {m.type}
@@ -362,8 +431,8 @@ export function ExpensesTab({
   const [editing, setEditing] = useState<Expense | null>(null);
   const [categoryFilter, setCategoryFilter] = useState('all');
 
-  const todayStr = new Date().toISOString().split('T')[0];
-  const monthPrefix = todayStr.slice(0, 7);
+  const todayStr = toLocalDateKey();
+  const monthPrefix = toLocalMonthKey();
 
   const todaysTotal = expenses
     .filter((e) => e.expenseDate === todayStr)
@@ -437,11 +506,10 @@ export function ExpensesTab({
             {filtered.map((exp) => (
               <div key={exp.id} className="p-4 flex items-center justify-between gap-3 hover:bg-slate-50">
                 <div className="min-w-0">
-                  <div className="flex items-center gap-2">
-                    <span className="px-2 py-0.5 rounded-md text-[10px] font-bold bg-slate-100 text-slate-700">
-                      {exp.category}
-                    </span>
-                    <span className="text-xs text-slate-400">{exp.expenseDate}</span>
+                  <div className="flex items-center gap-1.5 text-xs text-slate-500">
+                    <span className="font-semibold text-slate-700">{exp.category}</span>
+                    <span>·</span>
+                    <span className="tabular-nums">{exp.expenseDate}</span>
                   </div>
                   <p className="text-sm font-medium text-slate-900 mt-1 truncate">
                     {exp.description || exp.category}
@@ -512,7 +580,7 @@ function ExpenseModal({
   const [category, setCategory] = useState<ExpenseCategory>(expense?.category || 'Transportation');
   const [amount, setAmount] = useState(expense ? String(expense.amount) : '');
   const [description, setDescription] = useState(expense?.description || '');
-  const [expenseDate, setExpenseDate] = useState(expense?.expenseDate || new Date().toISOString().split('T')[0]);
+  const [expenseDate, setExpenseDate] = useState(expense?.expenseDate || toLocalDateKey());
   const [saving, setSaving] = useState(false);
 
   const handleSubmit = async (e: React.FormEvent) => {
@@ -1102,11 +1170,16 @@ export function ReportsTab({
 
   const isInRange = (iso: string) => {
     if (dateRange === 'all') return true;
-    const now = new Date();
-    const d = new Date(iso);
-    if (dateRange === 'today') return iso.slice(0, 10) === now.toISOString().slice(0, 10);
-    if (dateRange === '7days') return d >= new Date(now.getTime() - 7 * 86400000);
-    return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
+    const itemKey = toLocalDateKey(iso);
+    const todayKey = toLocalDateKey();
+    if (dateRange === 'today') return itemKey === todayKey;
+    if (dateRange === '7days') {
+      const start = new Date();
+      start.setHours(0, 0, 0, 0);
+      start.setDate(start.getDate() - 6);
+      return itemKey >= toLocalDateKey(start);
+    }
+    return toLocalMonthKey(iso) === toLocalMonthKey();
   };
 
   const activeSales = useMemo(() => sales.filter((s) => s.status !== 'voided'), [sales]);
@@ -1178,7 +1251,7 @@ export function ReportsTab({
   const barData = useMemo(() => {
     const map = new Map<string, { label: string; revenue: number; profit: number }>();
     for (const s of filteredSales) {
-      const key = s.createdAt.slice(0, 10);
+      const key = toLocalDateKey(s.createdAt);
       const prev = map.get(key) || { label: key.slice(5), revenue: 0, profit: 0 };
       prev.revenue += s.totalAmount;
       prev.profit += s.totalAmount - s.totalCost;
@@ -1197,11 +1270,24 @@ export function ReportsTab({
     return Array.from(map.entries()).map(([name, value]) => ({ name, value }));
   }, [filteredExpenses]);
 
+  const staffBreakdown = useMemo(() => {
+    const map = new Map<string, { name: string; count: number; total: number }>();
+    for (const s of filteredSales) {
+      const name = (s.cashierName || business.ownerName || 'Owner').trim();
+      const prev = map.get(name) || { name, count: 0, total: 0 };
+      prev.count += 1;
+      prev.total += s.totalAmount;
+      map.set(name, prev);
+    }
+    return Array.from(map.values()).sort((a, b) => b.total - a.total);
+  }, [filteredSales, business.ownerName]);
+
   const exportCsv = () => {
     const rows: (string | number)[][] = [
-      ['Receipt Number', 'Customer Name', 'Payment Method', 'Revenue (NGN)', 'COGS (NGN)', 'Gross Profit (NGN)', 'Balance Due (NGN)', 'Date'],
+      ['Receipt Number', 'Served By', 'Customer Name', 'Payment Method', 'Revenue (NGN)', 'COGS (NGN)', 'Gross Profit (NGN)', 'Balance Due (NGN)', 'Date'],
       ...filteredSales.map((s) => [
         s.receiptNumber,
+        s.cashierName || business.ownerName || 'Owner',
         s.customerName,
         s.paymentMethod,
         s.totalAmount,
@@ -1216,7 +1302,7 @@ export function ReportsTab({
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
     link.href = url;
-    link.download = `stockpilot_report_${dateRange}.csv`;
+    link.download = `smstocks_report_${dateRange}.csv`;
     document.body.appendChild(link);
     link.click();
     document.body.removeChild(link);
@@ -1320,7 +1406,7 @@ export function ReportsTab({
               Record sales to view performance chart.
             </div>
           ) : (
-            <div className="h-56">
+            <div className="h-56 min-w-0 min-h-[224px]">
               <ResponsiveContainer width="100%" height="100%">
                 <BarChart data={barData}>
                   <CartesianGrid strokeDasharray="3 3" stroke="#E2E8F0" />
@@ -1342,7 +1428,7 @@ export function ReportsTab({
               No expenses in this period.
             </div>
           ) : (
-            <div className="h-56">
+            <div className="h-56 min-w-0 min-h-[224px]">
               <ResponsiveContainer width="100%" height="100%">
                 <PieChart>
                   <Pie data={expensePieData} dataKey="value" nameKey="name" innerRadius={42} outerRadius={72} paddingAngle={2}>
@@ -1357,6 +1443,50 @@ export function ReportsTab({
           )}
         </div>
       </div>
+
+      {/* Sales by Staff / Cashier */}
+      <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+        <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2">
+            <Users className="w-4 h-4 text-emerald-700" />
+            <h4 className="text-sm font-bold text-slate-900">Sales by Staff / Cashier</h4>
+          </div>
+          <span className="text-[11px] font-semibold text-slate-500 tabular-nums">
+            {staffBreakdown.length} active seller{staffBreakdown.length === 1 ? '' : 's'}
+          </span>
+        </div>
+        {staffBreakdown.length === 0 ? (
+          <p className="p-4 text-xs text-slate-500 text-center">No sales recorded in this period.</p>
+        ) : (
+          <div className="overflow-x-auto">
+            <table className="w-full text-left border-collapse text-xs">
+              <thead>
+                <tr className="bg-slate-50 border-b border-slate-200 text-[10px] uppercase tracking-wider text-slate-500">
+                  <th className="py-2.5 px-4 font-semibold">Staff / Cashier</th>
+                  <th className="py-2.5 px-4 font-semibold text-right">Sales</th>
+                  <th className="py-2.5 px-4 font-semibold text-right">Avg Ticket</th>
+                  <th className="py-2.5 px-4 font-semibold text-right">Total Revenue</th>
+                </tr>
+              </thead>
+              <tbody className="divide-y divide-slate-100">
+                {staffBreakdown.map((st) => (
+                  <tr key={st.name} className="hover:bg-slate-50">
+                    <td className="py-2.5 px-4 font-bold text-slate-900">{st.name}</td>
+                    <td className="py-2.5 px-4 text-right text-slate-700 tabular-nums">{st.count}</td>
+                    <td className="py-2.5 px-4 text-right text-slate-600 tabular-nums">
+                      {formatNaira(st.count > 0 ? st.total / st.count : 0)}
+                    </td>
+                    <td className="py-2.5 px-4 text-right font-extrabold text-emerald-700 tabular-nums">
+                      {formatNaira(st.total)}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+      </div>
+
       {/* 30-Day Dead Stock & Top Margin Insights */}
       <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
         <div className="bg-white border border-slate-200 rounded-xl p-4 space-y-3">
@@ -1744,6 +1874,8 @@ export function SettingsTab({
   onProfileUpdated,
   onDataRestored,
   onRequireUpgrade,
+  onGoToUpgrade,
+  onStartTrial,
   showToast
 }: {
   business: Business;
@@ -1753,12 +1885,15 @@ export function SettingsTab({
   onProfileUpdated: (next: Business) => void;
   onDataRestored?: () => Promise<void>;
   onRequireUpgrade?: (gate: FeatureGateKey) => void;
+  onGoToUpgrade?: () => void;
+  onStartTrial?: () => Promise<void>;
   showToast: (msg: string, type?: 'success' | 'error') => void;
 }) {
   const effectivePlan = getEffectivePlan(business);
   const canPrivacyPin = hasPlanAccess(effectivePlan, 'business');
   const canJsonBackup = hasPlanAccess(effectivePlan, 'business');
   const canReceiptFooter = hasPlanAccess(effectivePlan, 'premium');
+  const trialEligible = isTrialEligible(business);
 
   const [ownerName, setOwnerName] = useState(business.ownerName);
   const [name, setName] = useState(business.name);
@@ -1771,9 +1906,37 @@ export function SettingsTab({
   const [receiptFooter, setReceiptFooter] = useState(business.receiptFooter || '');
   const [saving, setSaving] = useState(false);
 
+  React.useEffect(() => {
+    setOwnerName(business.ownerName);
+    setName(business.name);
+    setBusinessType(business.businessType);
+    setPhone(business.phone);
+    setAddress(business.address);
+    setBankName(business.bankName || '');
+    setAccountNumber(business.accountNumber || '');
+    setAccountName(business.accountName || '');
+    setReceiptFooter(business.receiptFooter || '');
+  }, [
+    business.id,
+    business.ownerName,
+    business.name,
+    business.businessType,
+    business.phone,
+    business.address,
+    business.bankName,
+    business.accountNumber,
+    business.accountName,
+    business.receiptFooter
+  ]);
+
   const [newPin, setNewPin] = useState('');
   const [confirmPin, setConfirmPin] = useState('');
   const [pinBusy, setPinBusy] = useState(false);
+
+  const [cashierNameInput, setCashierNameInput] = useState('');
+  const [cashierPinInput, setCashierPinInput] = useState('');
+  const [cashierBusy, setCashierBusy] = useState(false);
+  const [startingTrial, setStartingTrial] = useState(false);
 
   const [exportingBackup, setExportingBackup] = useState(false);
   const [pendingBackup, setPendingBackup] = useState<ShopBackupFile | null>(null);
@@ -1787,8 +1950,8 @@ export function SettingsTab({
       const url = URL.createObjectURL(blob);
       const a = document.createElement('a');
       a.href = url;
-      const dateStr = new Date().toISOString().slice(0, 10);
-      a.download = `stockpilot-backup-${dateStr}.json`;
+      const dateStr = toLocalDateKey();
+      a.download = `smstocks-backup-${dateStr}.json`;
       document.body.appendChild(a);
       a.click();
       document.body.removeChild(a);
@@ -1809,8 +1972,13 @@ export function SettingsTab({
     reader.onload = () => {
       try {
         const parsed = JSON.parse(String(reader.result || '')) as ShopBackupFile;
-        if (!parsed || parsed.app !== 'StockPilot' || !parsed.data || typeof parsed.data !== 'object') {
-          showToast('That file is not a valid StockPilot JSON backup.', 'error');
+        if (
+          !parsed ||
+          (parsed.app !== 'SM-STOCKS' && parsed.app !== 'StockPilot') ||
+          !parsed.data ||
+          typeof parsed.data !== 'object'
+        ) {
+          showToast('That file is not a valid SM-STOCKS JSON backup.', 'error');
           return;
         }
         setPendingBackup(parsed);
@@ -1909,6 +2077,86 @@ export function SettingsTab({
       showToast(extractFirebaseErrorMessage(err), 'error');
     } finally {
       setPinBusy(false);
+    }
+  };
+
+  const cashiers = business.cashiers || [];
+  const maxCashiers = maxCashiersForPlan(effectivePlan);
+
+  const handleAddCashier = async (e: React.FormEvent) => {
+    e.preventDefault();
+    if (maxCashiers === 0) {
+      onRequireUpgrade?.('cashier_pins');
+      return;
+    }
+    const cleanName = cashierNameInput.trim().slice(0, 80);
+    if (!cleanName) {
+      showToast('Enter a cashier name.', 'error');
+      return;
+    }
+    if (cashierPinInput.length !== 4) {
+      showToast('Enter a 4-digit PIN for the cashier.', 'error');
+      return;
+    }
+    if (cashiers.length >= maxCashiers) {
+      if (effectivePlan === 'starter') {
+        onRequireUpgrade?.('cashier_pins');
+      } else {
+        showToast(`Maximum of ${maxCashiers} cashier profiles reached.`, 'error');
+      }
+      return;
+    }
+    setCashierBusy(true);
+    try {
+      const id = `csh_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
+      const pinHash = await hashCashierPin(business.id, id, cashierPinInput);
+      const next: CashierProfile[] = [
+        ...cashiers,
+        {
+          id,
+          name: cleanName,
+          pinHash,
+          active: true,
+          createdAt: new Date().toISOString()
+        }
+      ];
+      await updateBusiness(business.id, { cashiers: next });
+      onProfileUpdated({ ...business, cashiers: next });
+      setCashierNameInput('');
+      setCashierPinInput('');
+      showToast(`Added cashier "${cleanName}"!`, 'success');
+    } catch (err) {
+      showToast(extractFirebaseErrorMessage(err), 'error');
+    } finally {
+      setCashierBusy(false);
+    }
+  };
+
+  const handleToggleCashier = async (cashierId: string) => {
+    setCashierBusy(true);
+    try {
+      const next = cashiers.map((c) => (c.id === cashierId ? { ...c, active: !c.active } : c));
+      await updateBusiness(business.id, { cashiers: next });
+      onProfileUpdated({ ...business, cashiers: next });
+      showToast('Cashier status updated', 'success');
+    } catch (err) {
+      showToast(extractFirebaseErrorMessage(err), 'error');
+    } finally {
+      setCashierBusy(false);
+    }
+  };
+
+  const handleRemoveCashier = async (cashierId: string) => {
+    setCashierBusy(true);
+    try {
+      const next = cashiers.filter((c) => c.id !== cashierId);
+      await updateBusiness(business.id, { cashiers: next });
+      onProfileUpdated({ ...business, cashiers: next });
+      showToast('Cashier profile removed', 'success');
+    } catch (err) {
+      showToast(extractFirebaseErrorMessage(err), 'error');
+    } finally {
+      setCashierBusy(false);
     }
   };
 
@@ -2048,8 +2296,50 @@ export function SettingsTab({
         </form>
       </div>
 
-      {/* OPay Direct Transfer Subscription Billing */}
-      <OpayBillingCard business={business} showToast={showToast} />
+      {/* Direct Link to OPay Upgrade Screen */}
+      <div className="bg-white border border-emerald-200 rounded-xl p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+        <div className="flex items-center gap-3">
+          <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+            <Crown className="w-5 h-5" />
+          </div>
+          <div>
+            <p className="text-sm font-bold text-slate-900">
+              Current Plan: {PLAN_MAP[effectivePlan].name}
+            </p>
+            <p className="text-xs text-slate-500">
+              Transfer via OPay, submit payment requests, and view your subscription validity.
+            </p>
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {trialEligible && onStartTrial && (
+            <button
+              type="button"
+              disabled={startingTrial}
+              onClick={async () => {
+                setStartingTrial(true);
+                try {
+                  await onStartTrial();
+                } finally {
+                  setStartingTrial(false);
+                }
+              }}
+              className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 disabled:opacity-60"
+            >
+              <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+              {startingTrial ? 'Starting…' : `${STARTER_TRIAL_DAYS}-Day Free Trial`}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onGoToUpgrade?.()}
+            className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 shrink-0"
+          >
+            Open OPay Upgrade
+            <ArrowRight className="w-3.5 h-3.5" />
+          </button>
+        </div>
+      </div>
 
       {/* Owner Privacy PIN Lock */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
@@ -2150,6 +2440,137 @@ export function SettingsTab({
         )}
       </div>
 
+      {/* Counter Cashier PIN Profiles */}
+      <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3.5">
+        <div className="flex items-center justify-between gap-2">
+          <div className="flex items-center gap-2.5">
+            <div className="w-9 h-9 rounded-xl bg-emerald-50 text-emerald-700 flex items-center justify-center shrink-0">
+              <Users className="w-4 h-4" />
+            </div>
+            <div>
+              <h3 className="text-sm font-bold text-slate-900">
+                Counter Cashiers (4-Digit Staff PINs)
+                {maxCashiers === 0 && <span className="text-[11px] font-bold text-amber-700"> • Starter+</span>}
+              </h3>
+              <p className="text-xs text-slate-500">
+                Let staff check out customers &amp; track per-cashier sales while hiding cost prices &amp; owner profits.
+              </p>
+            </div>
+          </div>
+          <span className="text-[11px] font-bold text-slate-500 tabular-nums shrink-0">
+            {cashiers.length}/{maxCashiers}
+          </span>
+        </div>
+
+        {maxCashiers === 0 ? (
+          <div className="flex flex-wrap items-center justify-between gap-3 p-3.5 rounded-xl bg-slate-50 border border-slate-200">
+            <span className="text-xs text-slate-600">
+              Upgrade to Starter (₦2,000/mo) for 2 counter cashiers, or Business (₦5,000/mo) for up to 10 staff PINs.
+            </span>
+            <button
+              type="button"
+              onClick={() => onRequireUpgrade?.('cashier_pins')}
+              className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 shrink-0"
+            >
+              <Lock className="w-3.5 h-3.5" />
+              Unlock Cashier PINs
+            </button>
+          </div>
+        ) : (
+          <>
+            {!business.privacyPinHash && (
+              <div className="p-3 rounded-xl bg-amber-50 border border-amber-200 text-xs text-amber-900">
+                Set an Owner Privacy PIN above so cashiers cannot switch back to Owner Mode without your PIN.
+              </div>
+            )}
+
+            {cashiers.length >= maxCashiers && effectivePlan === 'starter' && (
+              <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-emerald-50 border border-emerald-200 text-xs text-emerald-900">
+                <span>Starter allows up to 2 cashiers. Need up to 10 staff profiles?</span>
+                <button
+                  type="button"
+                  onClick={() => onRequireUpgrade?.('cashier_pins')}
+                  className="font-bold text-emerald-700 hover:underline"
+                >
+                  Upgrade to Business →
+                </button>
+              </div>
+            )}
+
+            <form onSubmit={handleAddCashier} className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+              <input
+                type="text"
+                maxLength={80}
+                value={cashierNameInput}
+                onChange={(e) => setCashierNameInput(e.target.value)}
+                placeholder="Cashier name (e.g. Tunde)"
+                className="px-3 py-2 text-xs border border-slate-300 rounded-xl"
+              />
+              <input
+                type="password"
+                inputMode="numeric"
+                maxLength={4}
+                value={cashierPinInput}
+                onChange={(e) => setCashierPinInput(e.target.value.replace(/\D/g, '').slice(0, 4))}
+                placeholder="4-digit PIN"
+                className="px-3 py-2 text-xs border border-slate-300 rounded-xl tracking-widest font-bold"
+              />
+              <button
+                type="submit"
+                disabled={cashierBusy || !cashierNameInput.trim() || cashierPinInput.length !== 4 || cashiers.length >= maxCashiers}
+                className="inline-flex items-center justify-center gap-1.5 px-4 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <Plus className="w-3.5 h-3.5" />
+                {cashierBusy ? 'Saving…' : 'Add Cashier'}
+              </button>
+            </form>
+          </>
+        )}
+
+        {cashiers.length > 0 && (
+          <div className="divide-y divide-slate-100 border border-slate-200 rounded-xl overflow-hidden">
+            {cashiers.map((c) => (
+              <div key={c.id} className="px-3.5 py-2.5 flex items-center justify-between gap-2 bg-white">
+                <div className="flex items-center gap-2.5 min-w-0">
+                  <div className="w-7 h-7 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center shrink-0">
+                    <UserCheck className="w-3.5 h-3.5" />
+                  </div>
+                  <div className="min-w-0">
+                    <p className="text-xs font-bold text-slate-900 truncate">{c.name}</p>
+                    <p className="text-[10px] text-slate-500">
+                      {c.active ? 'Active • Can sign in at counter' : 'Paused • Sign-in disabled'}
+                    </p>
+                  </div>
+                </div>
+                <div className="flex items-center gap-1.5 shrink-0">
+                  <button
+                    type="button"
+                    disabled={cashierBusy}
+                    onClick={() => handleToggleCashier(c.id)}
+                    className={`px-2.5 py-1 rounded-lg text-[10px] font-bold border ${
+                      c.active
+                        ? 'bg-emerald-50 border-emerald-200 text-emerald-700'
+                        : 'bg-slate-100 border-slate-200 text-slate-600'
+                    }`}
+                  >
+                    {c.active ? 'Active' : 'Paused'}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={cashierBusy}
+                    onClick={() => handleRemoveCashier(c.id)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-red-600 hover:bg-red-50"
+                    title="Remove cashier"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              </div>
+            ))}
+          </div>
+        )}
+      </div>
+
       {/* Full Shop Backup & Restore (JSON) */}
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
         <div className="flex items-center gap-2.5">
@@ -2236,7 +2657,7 @@ export function SettingsTab({
       <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-3">
         <h3 className="text-sm font-bold text-slate-900">Install Phone App, Offline Mode &amp; Auto-Updates</h3>
         <p className="text-xs text-slate-600">
-          Add StockPilot to your phone home screen so it opens full-screen like a native app. New updates are checked automatically in the background and refreshed for you whenever you&apos;re online.
+          Add SM-STOCKS to your phone home screen so it opens full-screen like a native app. New updates are checked automatically in the background and refreshed for you whenever you&apos;re online.
         </p>
         <div className="flex flex-wrap items-center gap-2.5">
           <div className="w-full sm:w-auto sm:min-w-[180px]">

@@ -14,10 +14,26 @@
         "address": { "type": "string", "maxLength": 240 },
         "plan": { "type": "string", "enum": ["free", "starter", "business", "premium"] },
         "planExpiresAt": { "type": "string", "maxLength": 40 },
+        "planExpiresTimestamp": { "type": "object", "description": "Firestore Timestamp for server-validated plan/trial expiry." },
+        "trialUsed": { "type": "boolean" },
         "bankName": { "type": "string", "maxLength": 80 },
         "accountNumber": { "type": "string", "maxLength": 24 },
         "accountName": { "type": "string", "maxLength": 120 },
         "privacyPinHash": { "type": "string", "maxLength": 128 },
+        "cashiers": {
+          "type": "array",
+          "maxItems": 10,
+          "items": {
+            "type": "object",
+            "properties": {
+              "id": { "type": "string", "maxLength": 64 },
+              "name": { "type": "string", "maxLength": 80 },
+              "pinHash": { "type": "string", "maxLength": 128 },
+              "active": { "type": "boolean" },
+              "createdAt": { "type": "string", "maxLength": 40 }
+            }
+          }
+        },
         "receiptFooter": { "type": "string", "maxLength": 240 },
         "openingCashFloat": { "type": "number" },
         "openingCashFloatDate": { "type": "string", "maxLength": 10 },
@@ -28,7 +44,7 @@
     },
     "UpgradeRequest": {
       "title": "UpgradeRequest",
-      "description": "Shop owner OPay subscription payment confirmation request reviewed by the StockPilot admin.",
+      "description": "Shop owner OPay subscription payment confirmation request reviewed by the SM-STOCKS admin.",
       "type": "object",
       "properties": {
         "ownerId": { "type": "string", "maxLength": 128, "pattern": "^[a-zA-Z0-9_\\-]+$" },
@@ -66,6 +82,7 @@
         "packName": { "type": "string", "maxLength": 40 },
         "unitsPerPack": { "type": "number" },
         "packPrice": { "type": "number" },
+        "expiryDate": { "type": "string", "maxLength": 10 },
         "createdAt": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
@@ -112,6 +129,8 @@
         "customerId": { "type": "string", "maxLength": 128 },
         "customerName": { "type": "string", "maxLength": 120 },
         "customerPhone": { "type": "string", "maxLength": 32 },
+        "cashierId": { "type": "string", "maxLength": 64 },
+        "cashierName": { "type": "string", "maxLength": 80 },
         "status": { "type": "string", "enum": ["paid", "partial", "credit", "voided"] },
         "voidedAt": { "type": "string", "maxLength": 40 },
         "voidReason": { "type": "string", "maxLength": 200 },
@@ -238,6 +257,8 @@
         "amount": { "type": "number" },
         "paymentMethod": { "type": "string", "enum": ["Cash", "Bank Transfer", "POS"] },
         "note": { "type": "string", "maxLength": 240 },
+        "cashierId": { "type": "string", "maxLength": 64 },
+        "cashierName": { "type": "string", "maxLength": 80 },
         "paymentDate": { "type": "string", "maxLength": 10, "pattern": "^\\d{4}-\\d{2}-\\d{2}$" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
@@ -261,7 +282,7 @@
   "firestore": {
     "/upgrade_requests/{requestId}": {
       "schema": { "$ref": "UpgradeRequest" },
-      "description": "OPay transfer upgrade requests submitted by shop owners and approved/rejected by the StockPilot admin."
+      "description": "OPay transfer upgrade requests submitted by shop owners and approved/rejected by the SM-STOCKS admin."
     },
     "/businesses/{businessId}": {
       "schema": { "$ref": "Business" },

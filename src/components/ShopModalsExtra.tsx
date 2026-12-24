@@ -25,6 +25,7 @@ import {
   buildWhatsAppUrl,
   formatNaira,
   formatStockDisplay,
+  toLocalDateKey,
   type DailyClosingSummary
 } from '../lib/whatsapp';
 
@@ -53,7 +54,7 @@ export function DailyClosingModal({
   const effectivePlan = getEffectivePlan(business);
   const canCashDrawer = hasPlanAccess(effectivePlan, 'premium');
   const canWhatsappShare = hasPlanAccess(effectivePlan, 'starter');
-  const todayStr = new Date().toISOString().slice(0, 10);
+  const todayStr = toLocalDateKey();
   const savedTodayFloat =
     business.openingCashFloatDate === todayStr ? Number(business.openingCashFloat || 0) : 0;
   const [floatInput, setFloatInput] = useState(savedTodayFloat > 0 ? String(savedTodayFloat) : '');
@@ -89,10 +90,16 @@ export function DailyClosingModal({
   };
 
   const summary: DailyClosingSummary = useMemo(() => {
-    const todaySales = sales.filter((s) => s.status !== 'voided' && s.createdAt.slice(0, 10) === todayStr);
-    const todayExpenses = expenses.filter((e) => (e.expenseDate || e.createdAt.slice(0, 10)) === todayStr);
+    const todaySales = sales.filter(
+      (s) => s.status !== 'voided' && toLocalDateKey(s.createdAt) === todayStr
+    );
+    const todayExpenses = expenses.filter(
+      (e) => (e.expenseDate || toLocalDateKey(e.createdAt)) === todayStr
+    );
     const todayRepayments = customerPayments.filter(
-      (p) => (p.paymentDate || p.createdAt.slice(0, 10)) === todayStr && !p.note.startsWith('Deposit on credit receipt')
+      (p) =>
+        (p.paymentDate || toLocalDateKey(p.createdAt)) === todayStr &&
+        !p.note.startsWith('Deposit on credit receipt')
     );
 
     let cashTotal = 0;
@@ -129,6 +136,16 @@ export function DailyClosingModal({
     const netProfit = grossProfit - expTotal;
     const lowStockCount = products.filter((p) => p.quantity <= p.minStockLevel).length;
 
+    const staffMap = new Map<string, { name: string; count: number; total: number }>();
+    for (const s of todaySales) {
+      const staffName = (s.cashierName || business.ownerName || 'Owner').trim();
+      const prev = staffMap.get(staffName) || { name: staffName, count: 0, total: 0 };
+      prev.count += 1;
+      prev.total += s.totalAmount;
+      staffMap.set(staffName, prev);
+    }
+    const staffBreakdown = Array.from(staffMap.values()).sort((a, b) => b.total - a.total);
+
     return {
       dateLabel: new Date().toLocaleDateString('en-NG', {
         weekday: 'short',
@@ -151,9 +168,11 @@ export function DailyClosingModal({
       netProfit,
       debtCollectedToday,
       debtCashToday,
-      lowStockCount
+      lowStockCount,
+      staffBreakdown,
+      privacyLocked
     };
-  }, [sales, expenses, customerPayments, products, todayStr, openingFloat, actualCashCounted]);
+  }, [sales, expenses, customerPayments, products, todayStr, openingFloat, actualCashCounted, business.ownerName, privacyLocked]);
 
   const drawerVariance =
     actualCashCounted !== null ? actualCashCounted - summary.estimatedDrawerCash : null;
@@ -320,6 +339,29 @@ export function DailyClosingModal({
               </span>
             </div>
           </div>
+
+          {summary.staffBreakdown && summary.staffBreakdown.length > 0 && (
+            <div className="border border-slate-200 rounded-xl overflow-hidden text-xs">
+              <div className="px-3.5 py-2 bg-slate-50 border-b border-slate-200 font-bold text-slate-700">
+                Sales by Staff / Cashier
+              </div>
+              <div className="divide-y divide-slate-100">
+                {summary.staffBreakdown.map((st) => (
+                  <div key={st.name} className="px-3.5 py-2 flex items-center justify-between gap-2">
+                    <span className="text-slate-700 truncate">
+                      {st.name}{' '}
+                      <span className="text-[11px] text-slate-400">
+                        ({st.count} sale{st.count === 1 ? '' : 's'})
+                      </span>
+                    </span>
+                    <span className="font-bold text-slate-900 tabular-nums shrink-0">
+                      {formatNaira(st.total)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
 
           <div className="space-y-2 pt-1">
             {canWhatsappShare ? (

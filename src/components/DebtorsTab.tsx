@@ -13,16 +13,21 @@ import {
   Pencil,
   Trash2,
   Users,
-  Lock
+  Lock,
+  Download,
+  FileText
 } from 'lucide-react';
 import type { Business, Customer, CustomerPayment, RepaymentMethod, Sale } from '../lib/types';
 import { getEffectivePlan, hasPlanAccess, type FeatureGateKey } from '../lib/plans';
 import { deleteCustomer, recordCustomerRepayment, saveCustomer } from '../lib/store';
 import {
+  buildCustomerStatementMessage,
   buildDebtReminderMessage,
   buildPaymentReceivedMessage,
   buildWhatsAppUrl,
-  formatNaira
+  formatNaira,
+  toLocalDateKey,
+  toLocalMonthKey
 } from '../lib/whatsapp';
 import { extractFirebaseErrorMessage } from '../lib/firebase';
 
@@ -31,6 +36,7 @@ interface DebtorsTabProps {
   customers: Customer[];
   customerPayments: CustomerPayment[];
   sales: Sale[];
+  activeCashier?: { id: string; name: string } | null;
   onDataChanged: () => Promise<void>;
   onViewReceipt: (sale: Sale) => void;
   onRequireUpgrade?: (gate: FeatureGateKey) => void;
@@ -43,6 +49,7 @@ export default function DebtorsTab({
   customers,
   customerPayments,
   sales,
+  activeCashier = null,
   onDataChanged,
   onViewReceipt,
   onRequireUpgrade,
@@ -52,6 +59,7 @@ export default function DebtorsTab({
   const effectivePlan = getEffectivePlan(business);
   const canWhatsappShare = hasPlanAccess(effectivePlan, 'starter');
   const canCreditLimits = hasPlanAccess(effectivePlan, 'starter');
+  const canExportCsv = hasPlanAccess(effectivePlan, 'business');
   const [search, setSearch] = useState('');
   const [filter, setFilter] = useState<'all' | 'owing' | 'cleared'>('all');
   const [showFormModal, setShowFormModal] = useState(false);
@@ -71,15 +79,42 @@ export default function DebtorsTab({
   const stats = useMemo(() => {
     const totalOwed = customers.reduce((sum, c) => sum + c.balanceOwed, 0);
     const activeDebtors = customers.filter((c) => c.balanceOwed > 0).length;
-    const now = new Date();
+    const thisMonthKey = toLocalMonthKey();
     const collectedThisMonth = customerPayments
-      .filter((p) => {
-        const d = new Date(p.paymentDate || p.createdAt);
-        return d.getMonth() === now.getMonth() && d.getFullYear() === now.getFullYear();
-      })
+      .filter((p) => toLocalMonthKey(p.paymentDate || p.createdAt) === thisMonthKey)
       .reduce((sum, p) => sum + p.amount, 0);
     return { totalOwed, activeDebtors, collectedThisMonth };
   }, [customers, customerPayments]);
+
+  const handleExportDebtorsCsv = () => {
+    if (!canExportCsv) {
+      onRequireUpgrade?.('reports');
+      return;
+    }
+    const headers = ['Name', 'Phone', 'Address', 'Total Credit', 'Total Paid', 'Balance Owed', 'Credit Limit'];
+    const rows = filteredCustomers.map((c) => [
+      c.name,
+      c.phone || '',
+      c.address || '',
+      String(c.totalCredit),
+      String(c.totalPaid),
+      String(c.balanceOwed),
+      String(c.creditLimit || 0)
+    ]);
+    const csv = [headers, ...rows]
+      .map((row) => row.map((v) => `"${String(v).replace(/"/g, '""')}"`).join(','))
+      .join('\n');
+    const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${business.name.toLowerCase().replace(/[^a-z0-9]+/g, '_')}_debtors_${toLocalDateKey()}.csv`;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+    URL.revokeObjectURL(url);
+    showToast('Debtors CSV exported', 'success');
+  };
 
   const filteredCustomers = useMemo(() => {
     return customers
@@ -117,17 +152,27 @@ export default function DebtorsTab({
             Track regular buyers, credit limits, purchase history, repayments, and WhatsApp reminders
           </p>
         </div>
-        <button
-          type="button"
-          onClick={() => {
-            setEditingCustomer(null);
-            setShowFormModal(true);
-          }}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 active:scale-[0.98] transition-all"
-        >
-          <UserPlus className="w-4 h-4" />
-          Add Customer
-        </button>
+        <div className="flex flex-wrap items-center gap-2">
+          <button
+            type="button"
+            onClick={handleExportDebtorsCsv}
+            className="inline-flex items-center justify-center gap-1.5 px-3.5 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50"
+          >
+            {canExportCsv ? <Download className="w-3.5 h-3.5" /> : <Lock className="w-3.5 h-3.5 text-slate-500" />}
+            Export CSV
+          </button>
+          <button
+            type="button"
+            onClick={() => {
+              setEditingCustomer(null);
+              setShowFormModal(true);
+            }}
+            className="inline-flex items-center justify-center gap-2 px-4 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700 active:scale-[0.98] transition-all"
+          >
+            <UserPlus className="w-4 h-4" />
+            Add Customer
+          </button>
+        </div>
       </div>
 
       {/* Share Payment Confirmation Banner */}
@@ -441,41 +486,71 @@ export default function DebtorsTab({
                 </div>
               )}
 
-              {selectedCustomer.balanceOwed > 0 && (
-                <div className="flex gap-2">
-                  <button
-                    type="button"
-                    onClick={() => setRepayingCustomer(selectedCustomer)}
-                    className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700"
-                  >
-                    <Banknote className="w-4 h-4" />
-                    Record Repayment
-                  </button>
-                  {canWhatsappShare ? (
-                    <a
-                      href={buildWhatsAppUrl(
-                        selectedCustomer.phone,
-                        buildDebtReminderMessage(business, selectedCustomer)
-                      )}
-                      target="_blank"
-                      rel="noopener noreferrer"
-                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 text-sm font-semibold hover:bg-emerald-100"
-                    >
-                      <MessageCircle className="w-4 h-4" />
-                      Remind
-                    </a>
-                  ) : (
+              <div className="flex flex-wrap gap-2">
+                {selectedCustomer.balanceOwed > 0 && (
+                  <>
                     <button
                       type="button"
-                      onClick={() => onRequireUpgrade?.('whatsapp_share')}
-                      className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-700 text-sm font-semibold hover:bg-slate-100"
+                      onClick={() => setRepayingCustomer(selectedCustomer)}
+                      className="flex-1 min-w-[140px] inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-emerald-600 text-white text-sm font-semibold hover:bg-emerald-700"
                     >
-                      <Lock className="w-4 h-4" />
-                      Remind
+                      <Banknote className="w-4 h-4" />
+                      Record Repayment
                     </button>
-                  )}
-                </div>
-              )}
+                    {canWhatsappShare ? (
+                      <a
+                        href={buildWhatsAppUrl(
+                          selectedCustomer.phone,
+                          buildDebtReminderMessage(business, selectedCustomer)
+                        )}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50 text-emerald-700 text-sm font-semibold hover:bg-emerald-100"
+                      >
+                        <MessageCircle className="w-4 h-4" />
+                        Remind
+                      </a>
+                    ) : (
+                      <button
+                        type="button"
+                        onClick={() => onRequireUpgrade?.('whatsapp_share')}
+                        className="inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-700 text-sm font-semibold hover:bg-slate-100"
+                      >
+                        <Lock className="w-4 h-4" />
+                        Remind
+                      </button>
+                    )}
+                  </>
+                )}
+                {canWhatsappShare ? (
+                  <a
+                    href={buildWhatsAppUrl(
+                      selectedCustomer.phone,
+                      buildCustomerStatementMessage(
+                        business,
+                        selectedCustomer,
+                        customerHistory.allSales,
+                        customerHistory.payments
+                      )
+                    )}
+                    target="_blank"
+                    rel="noopener noreferrer"
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-200 bg-white text-slate-700 text-xs font-semibold hover:bg-slate-50"
+                  >
+                    <FileText className="w-3.5 h-3.5 text-emerald-600" />
+                    Send Full Account Statement on WhatsApp
+                  </a>
+                ) : (
+                  <button
+                    type="button"
+                    onClick={() => onRequireUpgrade?.('whatsapp_share')}
+                    className="w-full inline-flex items-center justify-center gap-1.5 px-4 py-2.5 rounded-xl border border-slate-200 bg-slate-50 text-slate-700 text-xs font-semibold hover:bg-slate-100"
+                  >
+                    <Lock className="w-3.5 h-3.5" />
+                    Send Account Statement on WhatsApp (Starter)
+                  </button>
+                )}
+              </div>
 
               {/* Repayments History */}
               <div>
@@ -497,6 +572,7 @@ export default function DebtorsTab({
                           </p>
                           <p className="text-[11px] text-slate-500">
                             {pay.paymentMethod} • {pay.paymentDate}
+                            {pay.cashierName ? ` • By ${pay.cashierName}` : ''}
                           </p>
                           {pay.note && <p className="text-[11px] text-slate-400 mt-0.5">{pay.note}</p>}
                         </div>
@@ -577,6 +653,7 @@ export default function DebtorsTab({
         <RepaymentModal
           business={business}
           customer={repayingCustomer}
+          activeCashier={activeCashier}
           onClose={() => setRepayingCustomer(null)}
           onSaved={async (amountPaid, method, newBalance) => {
             const shareMsg = buildPaymentReceivedMessage(
@@ -779,19 +856,21 @@ function CustomerFormModal({
 function RepaymentModal({
   business,
   customer,
+  activeCashier,
   onClose,
   onSaved,
   showToast
 }: {
   business: Business;
   customer: Customer;
+  activeCashier?: { id: string; name: string } | null;
   onClose: () => void;
   onSaved: (amountPaid: number, method: RepaymentMethod, newBalance: number) => Promise<void>;
   showToast: (msg: string, type?: 'success' | 'error') => void;
 }) {
   const [amount, setAmount] = useState(String(customer.balanceOwed));
   const [method, setMethod] = useState<RepaymentMethod>('Cash');
-  const [date, setDate] = useState(new Date().toISOString().split('T')[0]);
+  const [date, setDate] = useState(toLocalDateKey());
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -811,7 +890,8 @@ function RepaymentModal({
         amount: numericAmount,
         paymentMethod: method,
         paymentDate: date,
-        note
+        note,
+        cashier: activeCashier
       });
       await onSaved(numericAmount, method, newBalance);
     } catch (err) {

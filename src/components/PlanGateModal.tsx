@@ -1,8 +1,9 @@
-import React from 'react';
-import { ArrowRight, CheckCircle2, Crown, Lock, X } from 'lucide-react';
+import React, { useState } from 'react';
+import { ArrowRight, CheckCircle2, Crown, Lock, Sparkles, X } from 'lucide-react';
 import {
   FEATURE_GATES,
   PLAN_MAP,
+  STARTER_TRIAL_DAYS,
   type FeatureGateKey
 } from '../lib/plans';
 import type { PlanType } from '../lib/types';
@@ -11,17 +12,34 @@ import { formatNaira } from '../lib/whatsapp';
 export function UpgradePromptModal({
   gateKey,
   currentPlan,
+  trialEligible = false,
+  onStartTrial,
   onUpgrade,
   onClose
 }: {
   gateKey: FeatureGateKey;
   currentPlan: PlanType;
-  onUpgrade: () => void;
+  trialEligible?: boolean;
+  onStartTrial?: () => Promise<void>;
+  onUpgrade: (requiredPlan: Exclude<PlanType, 'free'>) => void;
   onClose: () => void;
 }) {
+  const [startingTrial, setStartingTrial] = useState(false);
   const gate = FEATURE_GATES[gateKey];
   const reqPlan = PLAN_MAP[gate.requiredPlan];
   const curPlan = PLAN_MAP[currentPlan];
+  const canOfferTrial = trialEligible && gate.requiredPlan === 'starter' && Boolean(onStartTrial);
+
+  const handleTrial = async () => {
+    if (!onStartTrial) return;
+    setStartingTrial(true);
+    try {
+      await onStartTrial();
+      onClose();
+    } finally {
+      setStartingTrial(false);
+    }
+  };
 
   return (
     <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-end sm:items-center justify-center p-0 sm:p-4">
@@ -70,22 +88,35 @@ export function UpgradePromptModal({
             </ul>
           </div>
 
-          <div className="flex gap-2.5 pt-1">
-            <button
-              type="button"
-              onClick={onClose}
-              className="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
-            >
-              Not Now
-            </button>
-            <button
-              type="button"
-              onClick={onUpgrade}
-              className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700"
-            >
-              Upgrade via OPay
-              <ArrowRight className="w-3.5 h-3.5" />
-            </button>
+          <div className="space-y-2 pt-1">
+            {canOfferTrial && (
+              <button
+                type="button"
+                disabled={startingTrial}
+                onClick={handleTrial}
+                className="w-full inline-flex items-center justify-center gap-2 py-2.5 rounded-xl bg-slate-900 text-white text-xs font-bold hover:bg-slate-800 disabled:opacity-60"
+              >
+                <Sparkles className="w-3.5 h-3.5 text-emerald-400" />
+                {startingTrial ? 'Starting Trial…' : `Start ${STARTER_TRIAL_DAYS}-Day Free Starter Trial`}
+              </button>
+            )}
+            <div className="flex gap-2.5">
+              <button
+                type="button"
+                onClick={onClose}
+                className="flex-1 py-2.5 rounded-xl border border-slate-300 text-xs font-semibold text-slate-700 hover:bg-slate-50"
+              >
+                Not Now
+              </button>
+              <button
+                type="button"
+                onClick={() => onUpgrade(gate.requiredPlan)}
+                className="flex-1 inline-flex items-center justify-center gap-1.5 py-2.5 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700"
+              >
+                Upgrade via OPay
+                <ArrowRight className="w-3.5 h-3.5" />
+              </button>
+            </div>
           </div>
         </div>
       </div>
@@ -96,15 +127,31 @@ export function UpgradePromptModal({
 export function TabUpgradeGate({
   gateKey,
   currentPlan,
+  trialEligible = false,
+  onStartTrial,
   onGoToUpgrade
 }: {
   gateKey: FeatureGateKey;
   currentPlan: PlanType;
-  onGoToUpgrade: () => void;
+  trialEligible?: boolean;
+  onStartTrial?: () => Promise<void>;
+  onGoToUpgrade: (requiredPlan: Exclude<PlanType, 'free'>) => void;
 }) {
+  const [startingTrial, setStartingTrial] = useState(false);
   const gate = FEATURE_GATES[gateKey];
   const reqPlan = PLAN_MAP[gate.requiredPlan];
   const curPlan = PLAN_MAP[currentPlan];
+  const canOfferTrial = trialEligible && gate.requiredPlan === 'starter' && Boolean(onStartTrial);
+
+  const handleTrial = async () => {
+    if (!onStartTrial) return;
+    setStartingTrial(true);
+    try {
+      await onStartTrial();
+    } finally {
+      setStartingTrial(false);
+    }
+  };
 
   return (
     <div className="max-w-lg mx-auto py-8">
@@ -137,15 +184,28 @@ export function TabUpgradeGate({
           </ul>
         </div>
 
-        <button
-          type="button"
-          onClick={onGoToUpgrade}
-          className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-emerald-600 text-white text-sm font-bold hover:bg-emerald-700"
-        >
-          <Crown className="w-4 h-4" />
-          Upgrade to {reqPlan.name} via OPay
-          <ArrowRight className="w-4 h-4" />
-        </button>
+        <div className="space-y-2">
+          {canOfferTrial && (
+            <button
+              type="button"
+              disabled={startingTrial}
+              onClick={handleTrial}
+              className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-slate-900 text-white text-sm font-bold hover:bg-slate-800 disabled:opacity-60"
+            >
+              <Sparkles className="w-4 h-4 text-emerald-400" />
+              {startingTrial ? 'Starting Trial…' : `Start ${STARTER_TRIAL_DAYS}-Day Free Starter Trial`}
+            </button>
+          )}
+          <button
+            type="button"
+            onClick={() => onGoToUpgrade(gate.requiredPlan)}
+            className="w-full inline-flex items-center justify-center gap-2 py-3 rounded-xl bg-emerald-600 text-white text-sm font-bold hover:bg-emerald-700"
+          >
+            <Crown className="w-4 h-4" />
+            Upgrade to {reqPlan.name} via OPay
+            <ArrowRight className="w-4 h-4" />
+          </button>
+        </div>
       </div>
     </div>
   );

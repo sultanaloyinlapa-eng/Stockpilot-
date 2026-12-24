@@ -1,6 +1,8 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { registerSW } from 'virtual:pwa-register';
-import { CheckCircle2, Download, RefreshCw, Smartphone, WifiOff, X } from 'lucide-react';
+import { CheckCircle2, Cloud, CloudOff, Download, RefreshCw, Smartphone, Trash2, WifiOff, X } from 'lucide-react';
+import type { QueuedOfflineSale } from '../lib/offlineQueue';
+import { formatNaira } from '../lib/whatsapp';
 
 interface BeforeInstallPromptEvent extends Event {
   prompt: () => Promise<void>;
@@ -9,8 +11,8 @@ interface BeforeInstallPromptEvent extends Event {
 
 const UPDATE_POLL_INTERVAL_MS = 60_000;
 const RELOAD_COOLDOWN_MS = 15_000;
-const LAST_RELOAD_AT_KEY = 'stockpilot_last_update_reload_at';
-const LAST_BUILD_KEY = 'stockpilot_last_update_build';
+const LAST_RELOAD_AT_KEY = 'smstocks_last_update_reload_at';
+const LAST_BUILD_KEY = 'smstocks_last_update_build';
 
 let swRegistration: ServiceWorkerRegistration | null = null;
 let swUpdateFn: ((reloadPage?: boolean) => Promise<void>) | null = null;
@@ -24,7 +26,19 @@ function getCurrentBuildId(): string {
   return typeof __APP_BUILD_ID__ !== 'undefined' ? __APP_BUILD_ID__ : 'dev';
 }
 
+function isAuthRedirectInProgress(): boolean {
+  try {
+    const search = window.location.search || '';
+    const hash = window.location.hash || '';
+    const combined = `${search}&${hash}`;
+    return /(?:^|[?&#])(code|state|apiKey|access_token|id_token|oobCode)=/.test(combined);
+  } catch {
+    return false;
+  }
+}
+
 function canAutoReload(targetBuild?: string): boolean {
+  if (isAuthRedirectInProgress()) return false;
   try {
     const lastAt = Number(sessionStorage.getItem(LAST_RELOAD_AT_KEY) || '0');
     if (Date.now() - lastAt < RELOAD_COOLDOWN_MS) return false;
@@ -52,6 +66,9 @@ function markAutoReload(targetBuild?: string) {
 export async function checkForAppUpdate(): Promise<'updated' | 'latest' | 'offline'> {
   if (typeof navigator !== 'undefined' && !navigator.onLine) {
     return 'offline';
+  }
+  if (isAuthRedirectInProgress()) {
+    return 'latest';
   }
 
   let found = false;
@@ -95,6 +112,7 @@ export async function checkForAppUpdate(): Promise<'updated' | 'latest' | 'offli
 }
 
 export async function applyAppUpdate(targetBuild?: string) {
+  if (isAuthRedirectInProgress()) return;
   markAutoReload(targetBuild);
   try {
     if (swUpdateFn) {
@@ -135,6 +153,7 @@ export function AutoUpdateManager() {
     initializedRef.current = true;
 
     const triggerUpdate = (buildId?: string) => {
+      if (isAuthRedirectInProgress()) return;
       if (dismissedRef.current && buildId === targetBuildRef.current) return;
       if (!canAutoReload(buildId)) return;
       dismissedRef.current = false;
@@ -383,7 +402,7 @@ export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
           <div className="fixed inset-0 z-50 bg-slate-900/60 flex items-end sm:items-center justify-center p-0 sm:p-4">
             <div className="bg-white w-full sm:max-w-sm rounded-t-2xl sm:rounded-2xl shadow-xl p-5 space-y-4">
               <div className="flex items-center justify-between">
-                <h3 className="text-base font-bold text-slate-900">Install StockPilot on iPhone</h3>
+                <h3 className="text-base font-bold text-slate-900">Install SM-STOCKS on iPhone</h3>
                 <button
                   type="button"
                   onClick={() => setShowIOSGuide(false)}
@@ -395,7 +414,7 @@ export function PWAInstallButton({ compact = false }: { compact?: boolean }) {
               <ol className="text-sm text-slate-600 space-y-2 list-decimal list-inside">
                 <li>Tap the <strong>Share</strong> icon in your Safari toolbar.</li>
                 <li>Scroll down and tap <strong>Add to Home Screen</strong>.</li>
-                <li>Tap <strong>Add</strong> — StockPilot opens like a native app even offline.</li>
+                <li>Tap <strong>Add</strong> — SM-STOCKS opens like a native app even offline.</li>
               </ol>
               <button
                 type="button"
@@ -419,9 +438,160 @@ export function OfflineIndicator() {
   if (isOnline) return null;
 
   return (
-    <div className="no-print fixed bottom-20 lg:bottom-4 left-3 right-3 sm:right-auto sm:left-4 z-50 flex items-center gap-2 rounded-xl bg-amber-600 px-3.5 py-2 text-xs font-semibold text-white shadow-lg">
-      <WifiOff className="w-4 h-4 shrink-0" />
-      <span>Offline mode — showing saved data &amp; syncing changes when back online</span>
+    <div className="no-print fixed top-15 left-3 right-3 lg:top-auto lg:bottom-4 lg:right-auto lg:left-4 z-40 flex items-center gap-2 rounded-xl bg-amber-600/95 backdrop-blur-xs px-3.5 py-2 text-xs font-semibold text-white shadow-md">
+      <WifiOff className="w-3.5 h-3.5 shrink-0" />
+      <span>Offline mode — sales queue locally &amp; auto-sync when back online</span>
+    </div>
+  );
+}
+
+export function SyncQueueBadge({
+  queuedSales,
+  syncing,
+  onSyncNow,
+  onDiscardQueued,
+  compact = false
+}: {
+  queuedSales: QueuedOfflineSale[];
+  syncing: boolean;
+  onSyncNow: () => Promise<void>;
+  onDiscardQueued?: (localId: string) => void;
+  compact?: boolean;
+}) {
+  const isOnline = useOnlineStatus();
+  const [open, setOpen] = useState(false);
+  const wrapRef = useRef<HTMLDivElement>(null);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleOutside = (evt: MouseEvent) => {
+      if (wrapRef.current && !wrapRef.current.contains(evt.target as Node)) {
+        setOpen(false);
+      }
+    };
+    document.addEventListener('mousedown', handleOutside);
+    return () => document.removeEventListener('mousedown', handleOutside);
+  }, [open]);
+
+  const count = queuedSales.length;
+
+  let badgeStyle = 'bg-emerald-50 border-emerald-200 text-emerald-700 hover:bg-emerald-100';
+  let label = isOnline ? 'Synced' : 'Offline';
+  let Icon = isOnline ? Cloud : CloudOff;
+
+  if (syncing) {
+    badgeStyle = 'bg-sky-50 border-sky-200 text-sky-800 hover:bg-sky-100';
+    label = count > 0 ? `Syncing ${count}…` : 'Syncing…';
+    Icon = RefreshCw;
+  } else if (count > 0) {
+    badgeStyle = 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100';
+    label = isOnline ? `${count} pending sync` : `Offline • ${count} queued`;
+    Icon = isOnline ? RefreshCw : CloudOff;
+  } else if (!isOnline) {
+    badgeStyle = 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100';
+  }
+
+  return (
+    <div ref={wrapRef} className="relative shrink-0">
+      <button
+        type="button"
+        onClick={() => setOpen((v) => !v)}
+        className={`inline-flex items-center gap-1.5 rounded-lg border font-bold whitespace-nowrap transition-colors ${badgeStyle} ${
+          compact ? 'px-2.5 py-1.5 text-[11px]' : 'px-3 py-1.5 text-xs'
+        }`}
+        title="View offline sale queue & cloud sync status"
+      >
+        <Icon className={`w-3.5 h-3.5 shrink-0 ${syncing ? 'animate-spin' : ''}`} />
+        <span className="tabular-nums">{label}</span>
+      </button>
+
+      {open && (
+        <div className="absolute right-0 mt-2 w-80 max-w-[calc(100vw-2rem)] bg-white border border-slate-200 rounded-2xl shadow-2xl z-50 overflow-hidden">
+          <div className="px-4 py-3 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50">
+            <div>
+              <p className="text-xs font-bold text-slate-900">
+                {count > 0 ? `Offline Sale Queue (${count})` : 'Cloud Sync Status'}
+              </p>
+              <p className="text-[11px] text-slate-500">
+                {isOnline
+                  ? count > 0
+                    ? 'Ready to push queued sales to Google Cloud'
+                    : 'All POS receipts are backed up online'
+                  : 'Waiting for internet connection to sync'}
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => setOpen(false)}
+              className="p-1 rounded-lg text-slate-400 hover:bg-slate-200/70"
+            >
+              <X className="w-4 h-4" />
+            </button>
+          </div>
+
+          {count === 0 ? (
+            <div className="p-4 text-center space-y-1.5">
+              <CheckCircle2 className="w-6 h-6 text-emerald-600 mx-auto" />
+              <p className="text-xs font-semibold text-slate-800">No queued offline sales</p>
+              <p className="text-[11px] text-slate-500">
+                If network drops at the counter, completed sales save here safely until reconnected.
+              </p>
+            </div>
+          ) : (
+            <div className="max-h-64 overflow-y-auto divide-y divide-slate-100">
+              {queuedSales.map((q) => (
+                <div key={q.localId} className="p-3 flex items-start justify-between gap-2">
+                  <div className="min-w-0">
+                    <div className="flex items-center gap-1.5">
+                      <span className="text-xs font-bold text-slate-900">
+                        {q.optimisticSale.receiptNumber}
+                      </span>
+                      <span className="text-[10px] font-bold text-slate-500">
+                        {q.paymentMethod}
+                      </span>
+                    </div>
+                    <p className="text-[11px] text-slate-600 truncate">
+                      {q.customerName} • {q.optimisticItems.length} item{q.optimisticItems.length === 1 ? '' : 's'}
+                    </p>
+                    {q.lastError && (
+                      <p className="text-[10px] text-red-600 mt-0.5 line-clamp-2">{q.lastError}</p>
+                    )}
+                  </div>
+                  <div className="flex items-center gap-1.5 shrink-0">
+                    <span className="text-xs font-extrabold text-slate-900 tabular-nums">
+                      {formatNaira(q.optimisticSale.totalAmount)}
+                    </span>
+                    {onDiscardQueued && (
+                      <button
+                        type="button"
+                        onClick={() => onDiscardQueued(q.localId)}
+                        className="p-1 rounded-md text-slate-400 hover:text-red-600 hover:bg-red-50"
+                        title="Discard queued entry"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    )}
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
+
+          {count > 0 && (
+            <div className="p-3 border-t border-slate-200 bg-slate-50">
+              <button
+                type="button"
+                disabled={syncing || !isOnline}
+                onClick={() => void onSyncNow()}
+                className="w-full inline-flex items-center justify-center gap-1.5 py-2 rounded-xl bg-emerald-600 text-white text-xs font-bold hover:bg-emerald-700 disabled:opacity-50"
+              >
+                <RefreshCw className={`w-3.5 h-3.5 ${syncing ? 'animate-spin' : ''}`} />
+                {syncing ? 'Syncing…' : isOnline ? 'Sync Now' : 'Waiting for Internet…'}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
     </div>
   );
 }

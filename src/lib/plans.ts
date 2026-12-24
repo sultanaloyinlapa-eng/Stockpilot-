@@ -34,9 +34,9 @@ export const PLAN_LIST: PlanDefinition[] = [
     summary: 'Solo shop basics',
     features: [
       `Up to ${FREE_PRODUCT_LIMIT} products`,
-      'Phone barcode scan & POS',
-      'Basic debtors book',
-      'Overview & sales history'
+      'Owner-only POS & offline queue',
+      'Phone barcode scan & sales log',
+      'Basic debtors book & daily overview'
     ]
   },
   {
@@ -46,11 +46,10 @@ export const PLAN_LIST: PlanDefinition[] = [
     summary: 'Growing provision store',
     highlight: true,
     features: [
-      'Unlimited products',
-      'Carton/Pack + Piece pricing',
-      'Expenses & WhatsApp receipts',
-      'WhatsApp reminders & restock list',
-      'Customer credit limits'
+      'Unlimited products & CSV import',
+      'Up to 2 counter cashier PINs',
+      'Carton/Pack + Piece pricing & expiry alerts',
+      'Expenses, credit limits & WhatsApp receipts'
     ]
   },
   {
@@ -59,11 +58,10 @@ export const PLAN_LIST: PlanDefinition[] = [
     price: 5000,
     summary: 'Busy supermarket',
     features: [
-      'Everything in Starter',
-      'Suppliers & payables ledger',
-      'Hold carts, Split pay & Discounts',
-      'Refund/Void, Bulk prices & Stock count',
-      'Reports, Owner PIN & JSON backup'
+      'Everything in Starter + 10 Cashier PINs',
+      'Hold carts, Split pay, Discounts & Void/Refund',
+      'Suppliers ledger, Bulk prices & Stock audit',
+      'Shelf price tags, P&L reports, PIN & Backup'
     ]
   },
   {
@@ -73,10 +71,9 @@ export const PLAN_LIST: PlanDefinition[] = [
     summary: 'Wholesale operations',
     features: [
       'Everything in Business',
-      'Invoice/Excel extractor & Market research',
-      'Product photo lookup search',
-      'Custom receipt footer note',
-      'Daily cash drawer float & variance'
+      'AI invoice/Excel extractor & market research',
+      'AI product photo lookup at POS',
+      'Custom receipt footer & daily cash float'
     ]
   }
 ];
@@ -88,9 +85,23 @@ export const PLAN_MAP: Record<PlanType, PlanDefinition> = {
   premium: PLAN_LIST[3]
 };
 
+export function maxCashiersForPlan(plan: PlanType): number {
+  switch (plan) {
+    case 'starter':
+      return 2;
+    case 'business':
+    case 'premium':
+      return 10;
+    default:
+      return 0;
+  }
+}
+
 export function isAdminEmail(email?: string | null): boolean {
   return String(email || '').trim().toLowerCase() === ADMIN_EMAIL;
 }
+
+export const STARTER_TRIAL_DAYS = 7;
 
 export function isPlanExpired(business?: Pick<Business, 'plan' | 'planExpiresAt'> | null): boolean {
   if (!business || business.plan === 'free') return false;
@@ -98,6 +109,24 @@ export function isPlanExpired(business?: Pick<Business, 'plan' | 'planExpiresAt'
   const exp = new Date(business.planExpiresAt).getTime();
   if (!Number.isFinite(exp)) return false;
   return exp < Date.now();
+}
+
+export function getPlanDaysRemaining(
+  business?: Pick<Business, 'plan' | 'planExpiresAt'> | null
+): number | null {
+  if (!business || business.plan === 'free' || !business.planExpiresAt) return null;
+  const exp = new Date(business.planExpiresAt).getTime();
+  if (!Number.isFinite(exp)) return null;
+  const diffMs = exp - Date.now();
+  if (diffMs <= 0) return 0;
+  return Math.ceil(diffMs / 86400000);
+}
+
+export function isTrialEligible(
+  business?: Pick<Business, 'plan' | 'trialUsed'> | null
+): boolean {
+  if (!business) return false;
+  return business.plan === 'free' && !business.trialUsed;
 }
 
 export function getEffectivePlan(business?: Pick<Business, 'plan' | 'planExpiresAt'> | null): PlanType {
@@ -114,6 +143,8 @@ export function hasPlanAccess(currentPlan: PlanType, requiredPlan: PlanType): bo
 export type FeatureGateKey =
   | 'unlimited_products'
   | 'pack_pricing'
+  | 'expiry_tracking'
+  | 'cashier_pins'
   | 'expenses'
   | 'whatsapp_share'
   | 'credit_limits'
@@ -122,6 +153,7 @@ export type FeatureGateKey =
   | 'void_sale'
   | 'bulk_price'
   | 'stock_count'
+  | 'price_tags'
   | 'privacy_pin'
   | 'reports'
   | 'json_backup'
@@ -141,14 +173,26 @@ export const FEATURE_GATES: Record<FeatureGateKey, FeatureGateInfo> = {
   unlimited_products: {
     key: 'unlimited_products',
     requiredPlan: 'starter',
-    title: 'Unlimited Products',
-    description: `Free plan includes up to ${FREE_PRODUCT_LIMIT} products. Upgrade to Starter (₦2,000/mo) for unlimited items and CSV imports.`
+    title: 'Unlimited Products & CSV Import',
+    description: `Free plan includes up to ${FREE_PRODUCT_LIMIT} products. Upgrade to Starter (₦2,000/mo) for unlimited items and bulk CSV imports.`
   },
   pack_pricing: {
     key: 'pack_pricing',
     requiredPlan: 'starter',
     title: 'Carton / Pack + Piece Pricing',
     description: 'Sell both full cartons/packs and single pieces from the same stock count on Starter (₦2,000/mo) or higher.'
+  },
+  expiry_tracking: {
+    key: 'expiry_tracking',
+    requiredPlan: 'starter',
+    title: 'Product Expiry & Shelf-Life Alerts',
+    description: 'Track product expiry dates and spot soon-to-expire or expired goods before money is lost on Starter (₦2,000/mo) or higher.'
+  },
+  cashier_pins: {
+    key: 'cashier_pins',
+    requiredPlan: 'starter',
+    title: 'Counter Cashier PIN Profiles',
+    description: 'Let up to 2 counter staff ring up sales with their own 4-digit PINs on Starter (₦2,000/mo), or up to 10 cashiers on Business (₦5,000/mo).'
   },
   expenses: {
     key: 'expenses',
@@ -160,7 +204,7 @@ export const FEATURE_GATES: Record<FeatureGateKey, FeatureGateInfo> = {
     key: 'whatsapp_share',
     requiredPlan: 'starter',
     title: 'One-Tap WhatsApp Sharing',
-    description: 'Send WhatsApp receipts, payment confirmations, debt reminders, and supplier restock orders on Starter (₦2,000/mo) or higher.'
+    description: 'Send WhatsApp receipts, customer statements, debt reminders, and supplier restock orders on Starter (₦2,000/mo) or higher.'
   },
   credit_limits: {
     key: 'credit_limits',
@@ -197,6 +241,12 @@ export const FEATURE_GATES: Record<FeatureGateKey, FeatureGateInfo> = {
     requiredPlan: 'business',
     title: 'Phone Stock-Count Audit',
     description: 'Walk through aisles on your phone to count physical stock and auto-log variances on Business (₦5,000/mo) or higher.'
+  },
+  price_tags: {
+    key: 'price_tags',
+    requiredPlan: 'business',
+    title: 'Printable Shelf Price & Barcode Tags',
+    description: 'Print neat A4/thermal shelf price labels with barcode and carton prices on Business (₦5,000/mo) or higher.'
   },
   privacy_pin: {
     key: 'privacy_pin',
@@ -241,3 +291,113 @@ export const FEATURE_GATES: Record<FeatureGateKey, FeatureGateInfo> = {
     description: 'Track daily opening cash float, counted drawer cash, and overage/shortage variance on Premium (₦10,000/mo).'
   }
 };
+
+export interface PlanMatrixRow {
+  label: string;
+  values: Record<PlanType, string | boolean>;
+}
+
+export interface PlanMatrixGroup {
+  category: string;
+  rows: PlanMatrixRow[];
+}
+
+export const PLAN_CAPABILITY_MATRIX: PlanMatrixGroup[] = [
+  {
+    category: 'Catalog & Inventory',
+    rows: [
+      {
+        label: 'Product Catalog Limit',
+        values: { free: `${FREE_PRODUCT_LIMIT} items`, starter: 'Unlimited', business: 'Unlimited', premium: 'Unlimited' }
+      },
+      {
+        label: 'Carton / Pack + Piece Selling',
+        values: { free: false, starter: true, business: true, premium: true }
+      },
+      {
+        label: 'Expiry Date & Shelf-Life Alerts',
+        values: { free: false, starter: true, business: true, premium: true }
+      },
+      {
+        label: 'Bulk % / ₦ Price Adjuster',
+        values: { free: false, starter: false, business: true, premium: true }
+      },
+      {
+        label: 'Phone Stock-Count Audit',
+        values: { free: false, starter: false, business: true, premium: true }
+      },
+      {
+        label: 'Printable Shelf Price Tags',
+        values: { free: false, starter: false, business: true, premium: true }
+      }
+    ]
+  },
+  {
+    category: 'POS & Counter Staff',
+    rows: [
+      {
+        label: 'Barcode POS & Offline Sale Queue',
+        values: { free: true, starter: true, business: true, premium: true }
+      },
+      {
+        label: 'Counter Cashier PIN Profiles',
+        values: { free: 'Owner only', starter: 'Up to 2 staff', business: 'Up to 10 staff', premium: 'Up to 10 staff' }
+      },
+      {
+        label: 'Hold Carts, Split Pay & Discounts',
+        values: { free: false, starter: false, business: true, premium: true }
+      },
+      {
+        label: 'Void / Refund Sale & Stock Restore',
+        values: { free: false, starter: false, business: true, premium: true }
+      },
+      {
+        label: 'Custom Receipt Policy Footer',
+        values: { free: false, starter: false, business: false, premium: true }
+      }
+    ]
+  },
+  {
+    category: 'Debtors, Expenses & Suppliers',
+    rows: [
+      {
+        label: 'Debtors Book & Repayments',
+        values: { free: 'Basic', starter: 'Credit limits', business: 'Credit limits', premium: 'Credit limits' }
+      },
+      {
+        label: 'Operating Expenses Tracker',
+        values: { free: false, starter: true, business: true, premium: true }
+      },
+      {
+        label: 'WhatsApp Receipts, Statements & Reminders',
+        values: { free: false, starter: true, business: true, premium: true }
+      },
+      {
+        label: 'Suppliers & Payables Ledger',
+        values: { free: false, starter: false, business: true, premium: true }
+      }
+    ]
+  },
+  {
+    category: 'Analytics, Security & AI Tools',
+    rows: [
+      {
+        label: 'Profit Analytics, Dead Stock & CSV Export',
+        values: { free: false, starter: false, business: true, premium: true }
+      },
+      {
+        label: 'Owner 4-Digit Privacy PIN & JSON Backup',
+        values: { free: false, starter: false, business: true, premium: true }
+      },
+      {
+        label: 'AI Invoice / Excel Extractor & Market Research',
+        values: { free: false, starter: false, business: false, premium: true }
+      },
+      {
+        label: 'AI Product Photo Lookup & Cash Drawer Float',
+        values: { free: false, starter: false, business: false, premium: true }
+      }
+    ]
+  }
+];
+

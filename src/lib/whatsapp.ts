@@ -1,8 +1,91 @@
-import type { Business, Customer, Product, Sale, SaleItem } from './types';
+import type { Business, Customer, CustomerPayment, Product, Sale, SaleItem } from './types';
 
 export function formatNaira(amount: number): string {
   const safe = Number.isFinite(amount) ? amount : 0;
   return `₦${Math.round(safe).toLocaleString('en-NG')}`;
+}
+
+export function toLocalDateKey(input?: Date | string | null): string {
+  if (typeof input === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(input.trim())) {
+    return input.trim();
+  }
+  const d = input ? new Date(input) : new Date();
+  if (Number.isNaN(d.getTime())) {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
+  }
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+export function toLocalMonthKey(input?: Date | string | null): string {
+  return toLocalDateKey(input).slice(0, 7);
+}
+
+export function getDaysUntilDate(dateStr?: string | null): number | null {
+  if (!dateStr || !/^\d{4}-\d{2}-\d{2}$/.test(dateStr.trim())) return null;
+  const [y, m, d] = dateStr.trim().split('-').map(Number);
+  const target = new Date(y, m - 1, d);
+  const now = new Date();
+  const today = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  return Math.round((target.getTime() - today.getTime()) / 86400000);
+}
+
+export function isExpiredDate(dateStr?: string | null): boolean {
+  const days = getDaysUntilDate(dateStr);
+  return days !== null && days < 0;
+}
+
+export function isExpiringSoonDate(dateStr?: string | null, withinDays = 30): boolean {
+  const days = getDaysUntilDate(dateStr);
+  return days !== null && days >= 0 && days <= withinDays;
+}
+
+export function parseCsvText(raw: string): string[][] {
+  const rows: string[][] = [];
+  let row: string[] = [];
+  let cell = '';
+  let inQuotes = false;
+  const text = String(raw || '').replace(/^\uFEFF/, '');
+
+  for (let i = 0; i < text.length; i++) {
+    const ch = text[i];
+    if (inQuotes) {
+      if (ch === '"') {
+        if (text[i + 1] === '"') {
+          cell += '"';
+          i++;
+        } else {
+          inQuotes = false;
+        }
+      } else {
+        cell += ch;
+      }
+    } else if (ch === '"') {
+      inQuotes = true;
+    } else if (ch === ',') {
+      row.push(cell.trim());
+      cell = '';
+    } else if (ch === '\r') {
+      if (text[i + 1] === '\n') i++;
+      row.push(cell.trim());
+      if (row.some((c) => c.length > 0)) rows.push(row);
+      row = [];
+      cell = '';
+    } else if (ch === '\n') {
+      row.push(cell.trim());
+      if (row.some((c) => c.length > 0)) rows.push(row);
+      row = [];
+      cell = '';
+    } else {
+      cell += ch;
+    }
+  }
+  row.push(cell.trim());
+  if (row.some((c) => c.length > 0)) rows.push(row);
+  return rows;
 }
 
 export function formatBankDetails(business: Business): string {
@@ -61,6 +144,7 @@ export function buildReceiptMessage(business: Business, sale: Sale, items: SaleI
     sale.status === 'voided' ? `⚠️ *VOIDED / REFUNDED*${sale.voidReason ? ` (${sale.voidReason})` : ''}` : '',
     `Receipt: *${sale.receiptNumber}*`,
     dateStr ? `Date: ${dateStr}` : '',
+    sale.cashierName ? `Served by: ${sale.cashierName}` : '',
     `Customer: ${sale.customerName || 'Walk-in Customer'}`,
     `Payment: ${sale.paymentMethod}`,
     '------------------------------'
@@ -125,6 +209,53 @@ export function buildDebtReminderMessage(business: Business, customer: Customer)
     lines.push('');
     lines.push(`For enquiries: ${business.phone}`);
   }
+  return lines.join('\n');
+}
+
+export function buildCustomerStatementMessage(
+  business: Business,
+  customer: Customer,
+  sales: Sale[],
+  payments: CustomerPayment[]
+): string {
+  const today = new Date().toLocaleDateString('en-NG', {
+    day: '2-digit',
+    month: 'short',
+    year: 'numeric'
+  });
+  const lines: string[] = [
+    `*Customer Account Statement — ${business.name}*`,
+    `Date: ${today}`,
+    `Customer: *${customer.name}*${customer.phone ? ` (${customer.phone})` : ''}`,
+    '------------------------------',
+    `Total Credit Taken: ${formatNaira(customer.totalCredit)}`,
+    `Total Repaid: ${formatNaira(customer.totalPaid)}`,
+    `*Current Balance Owed: ${formatNaira(customer.balanceOwed)}*`,
+    customer.creditLimit && customer.creditLimit > 0
+      ? `Credit Limit: ${formatNaira(customer.creditLimit)}`
+      : ''
+  ].filter(Boolean);
+
+  if (sales.length > 0) {
+    lines.push('', '*Recent Credit Invoices:*');
+    for (const s of sales.slice(0, 6)) {
+      lines.push(
+        `• ${toLocalDateKey(s.createdAt)} | ${s.receiptNumber} — Total ${formatNaira(s.totalAmount)} (Bal: ${formatNaira(s.balanceDue)})`
+      );
+    }
+  }
+
+  if (payments.length > 0) {
+    lines.push('', '*Recent Repayments:*');
+    for (const p of payments.slice(0, 6)) {
+      lines.push(`• ${p.paymentDate} — Paid ${formatNaira(p.amount)} (${p.paymentMethod})`);
+    }
+  }
+
+  if (business.bankName && business.accountNumber && customer.balanceOwed > 0) {
+    lines.push('', `*Pay via Transfer:* ${business.bankName} — ${business.accountNumber}${business.accountName ? ` (${business.accountName})` : ''}`);
+  }
+  if (business.phone) lines.push('', `Contact: ${business.phone}`);
   return lines.join('\n');
 }
 
@@ -197,11 +328,24 @@ export interface DailyClosingSummary {
   debtCollectedToday: number;
   debtCashToday: number;
   lowStockCount: number;
+  staffBreakdown?: Array<{ name: string; count: number; total: number }>;
+  privacyLocked?: boolean;
 }
 
 export function buildDailyClosingMessage(business: Business, s: DailyClosingSummary): string {
   const hasActual = typeof s.actualCashCounted === 'number' && Number.isFinite(s.actualCashCounted);
   const variance = hasActual ? (s.actualCashCounted as number) - s.estimatedDrawerCash : 0;
+  const staffLines =
+    s.staffBreakdown && s.staffBreakdown.length > 0
+      ? [
+          '',
+          '*Sales by Staff / Cashier:*',
+          ...s.staffBreakdown.map(
+            (st) => `• ${st.name}: ${st.count} sale${st.count === 1 ? '' : 's'} (${formatNaira(st.total)})`
+          )
+        ]
+      : [];
+
   return [
     `*End-of-Day Closing Report — ${business.name}*`,
     `Date: ${s.dateLabel}`,
@@ -216,6 +360,7 @@ export function buildDailyClosingMessage(business: Business, s: DailyClosingSumm
     `• POS: ${formatNaira(s.posTotal)}`,
     `• New Credit Issued: ${formatNaira(s.creditBalance)}`,
     s.debtCollectedToday > 0 ? `• Debt Repayments Collected: ${formatNaira(s.debtCollectedToday)}` : '',
+    ...staffLines,
     '',
     '*Cash Drawer Reconciliation:*',
     `• Opening Cash Float: ${formatNaira(s.openingFloat)}`,
@@ -227,8 +372,8 @@ export function buildDailyClosingMessage(business: Business, s: DailyClosingSumm
       ? `Drawer Variance: ${variance === 0 ? 'Balanced (₦0)' : variance > 0 ? `Over +${formatNaira(variance)}` : `Short -${formatNaira(Math.abs(variance))}`}`
       : '',
     '------------------------------',
-    `Gross Profit: ${formatNaira(s.grossProfit)}`,
-    `*Net Profit Today: ${formatNaira(s.netProfit)}*`,
+    !s.privacyLocked ? `Gross Profit: ${formatNaira(s.grossProfit)}` : '',
+    !s.privacyLocked ? `*Net Profit Today: ${formatNaira(s.netProfit)}*` : '',
     `Low-Stock Items to Reorder: ${s.lowStockCount}`
   ]
     .filter(Boolean)
